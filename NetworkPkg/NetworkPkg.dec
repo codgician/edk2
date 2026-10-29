@@ -86,6 +86,9 @@
   gIp4IScsiConfigGuid                = { 0x6456ed61, 0x3579, 0x41c9, { 0x8a, 0x26, 0x0a, 0x0b, 0xd6, 0x2b, 0x78, 0xfc }}
   gIScsiCHAPAuthInfoGuid             = { 0x786ec0ac, 0x65ae, 0x4d1b, { 0xb1, 0x37, 0xd, 0x11, 0xa, 0x48, 0x37, 0x97 }}
 
+  ## Include/Guid/NetworkStackSetup.h
+  gEfiNetworkStackSetupGuid         = { 0x8c146f33, 0xd931, 0x497c, { 0x8c, 0x2e, 0x47, 0x96, 0xdc, 0xc5, 0xfd, 0xda }}
+
 [Protocols]
   ## Include/Protocol/Dpc.h
   gEfiDpcProtocolGuid           = {0x480f8ae9, 0xc46, 0x4aa9,  { 0xbc, 0x89, 0xdb, 0x9f, 0xba, 0x61, 0x98, 0x6 }}
@@ -198,6 +201,11 @@
   # Increasing the buffer size can enhance performance for high-bandwidth connections.
   # However, reducing the buffer size can reduce packet loss in low-bandwidth scenarios.
   gEfiNetworkPkgTokenSpaceGuid.PcdHttpTransferBufferSize|0x200000|UINT32|0x00000014
+
+  ## Network Stack support
+  # 0x01 = Network Stack Enabled
+  # 0x00 = Network Stack Disabled
+  gEfiNetworkPkgTokenSpaceGuid.PcdNetworkStackSupport|0x01|UINT8|0x10000020
 
 [UserExtensions.TianoCore."ExtraFiles"]
   NetworkPkgExtra.uni
