@@ -1537,10 +1537,6 @@ TcgDxeLogHashEvent (
   UINT32          *EventSizePtr;
   BOOLEAN         DynamicScalingNeeded;
 
-  if (mTcgDxeData.MeasurementFailed) {
-    return EFI_DEVICE_ERROR;
-  }
-
   RetStatus = EFI_SUCCESS;
   for (Index = 0; Index < sizeof (mTcg2EventInfo)/sizeof (mTcg2EventInfo[0]); Index++) {
     if ((mTcgDxeData.BsCap.SupportedEventLogs & mTcg2EventInfo[Index].LogFormat) != 0) {
@@ -1627,7 +1623,7 @@ TcgDxeLogHashEvent (
     }
   }
 
-  return MeasurementResult (RetStatus);
+  return RetStatus;
 }
 
 /**
@@ -1799,8 +1795,6 @@ Tcg2HashLogExtendEvent (
         Status = TcgDxeLogHashEvent (&DigestList, &NewEventHdr, Event->Event);
       }
     }
-
-    Status = MeasurementResult (Status);
   } else {
     Status = TcgDxeHashLogExtendEvent (
                Flags,
@@ -2057,7 +2051,7 @@ SetupEventLog (
         // EV_NO_ACTION truncation marker event.
         if (PcdGet32 (PcdTcgLogAreaMinLen) < GetTruncationEventSize ()) {
           DEBUG ((DEBUG_ERROR, "Insufficient AcpiEventLogArea length\n"));
-          return MeasurementResult (EFI_INVALID_PARAMETER);
+          return EFI_INVALID_PARAMETER;
         }
 
         Status = gBS->AllocatePages (
@@ -2068,7 +2062,7 @@ SetupEventLog (
                         );
 
         if (EFI_ERROR (Status)) {
-          return MeasurementResult (Status);
+          return Status;
         }
 
         SetMem ((VOID *)(UINTN)Lasa, PcdGet32 (PcdTcgLogAreaMinLen), 0xFF);
@@ -2113,7 +2107,7 @@ SetupEventLog (
                       );
 
       if (EFI_ERROR (Status)) {
-        return MeasurementResult (Status);
+        return Status;
       }
 
       mTcgDxeData.EventLogAreaStruct[Index].Lasa                  = Lasa;
@@ -2206,7 +2200,7 @@ SetupEventLog (
                    SpecIdEvent.EventSize
                    );
         if (EFI_ERROR (Status)) {
-          return MeasurementResult (Status);
+          return Status;
         }
 
         //
@@ -2281,7 +2275,7 @@ SetupEventLog (
         // EFI_TCG2_FINAL_EVENTS_TABLE header and the EV_NO_ACTION truncation marker event.
         if (PcdGet32 (PcdTcg2FinalLogAreaLen) < sizeof (EFI_TCG2_FINAL_EVENTS_TABLE) + GetTruncationEventSize ()) {
           DEBUG ((DEBUG_ERROR, "Insufficient FinalEventLogArea length\n"));
-          return MeasurementResult (EFI_INVALID_PARAMETER);
+          return EFI_INVALID_PARAMETER;
         }
 
         Status = gBS->AllocatePages (
@@ -2291,7 +2285,7 @@ SetupEventLog (
                         &Lasa
                         );
         if (EFI_ERROR (Status)) {
-          return MeasurementResult (Status);
+          return Status;
         }
 
         SetMem ((VOID *)(UINTN)Lasa, PcdGet32 (PcdTcg2FinalLogAreaLen), 0xFF);
@@ -2317,7 +2311,7 @@ SetupEventLog (
         //
         Status = gBS->InstallConfigurationTable (&gEfiTcg2FinalEventsTableGuid, (VOID *)mTcgDxeData.FinalEventsTable[Index]);
         if (EFI_ERROR (Status)) {
-          return MeasurementResult (Status);
+          return Status;
         }
       } else {
         //
@@ -2349,7 +2343,7 @@ SetupEventLog (
       {
         TcgEvent = AllocateCopyPool (GET_GUID_HOB_DATA_SIZE (GuidHob.Guid), GET_GUID_HOB_DATA (GuidHob.Guid));
         if (TcgEvent == NULL) {
-          return MeasurementResult (EFI_OUT_OF_RESOURCES);
+          return EFI_OUT_OF_RESOURCES;
         }
         GuidHob.Raw = GET_NEXT_HOB (GuidHob);
         switch (mTcg2EventInfo[Index].LogFormat) {
@@ -2410,7 +2404,7 @@ SetupEventLog (
     }
   }
 
-  return MeasurementResult (Status);
+  return Status;
 }
 
 /**
