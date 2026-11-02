@@ -2939,10 +2939,6 @@ MeasureSecureBootPolicy (
   EFI_STATUS  Status;
   VOID        *Protocol;
 
-  if (mTcgDxeData.MeasurementFailed) {
-    return;
-  }
-
   Status = gBS->LocateProtocol (&gEfiVariableWriteArchProtocolGuid, NULL, (VOID **)&Protocol);
   if (EFI_ERROR (Status)) {
     return;
@@ -2986,13 +2982,10 @@ OnReadyToBoot (
   EFI_STATUS    Status;
   TPM_PCRINDEX  PcrIndex;
 
+  PERF_FUNCTION_BEGIN ();
+
   mReadyToBoot = TRUE;
 
-  if (mTcgDxeData.MeasurementFailed) {
-    return;
-  }
-
-  PERF_FUNCTION_BEGIN ();
   if (mBootAttempts == 0) {
     //
     // Measure handoff tables.
@@ -3097,10 +3090,6 @@ OnExitBootServices (
   // The map is terminated; a failed final measurement may only use serial.
   mTcg2ConsoleClosed = TRUE;
 
-  if (mTcgDxeData.MeasurementFailed) {
-    return;
-  }
-
   //
   // Measure invocation of ExitBootServices,
   //
@@ -3141,10 +3130,6 @@ OnExitBootServicesFailed (
   )
 {
   EFI_STATUS  Status;
-
-  if (mTcgDxeData.MeasurementFailed) {
-    return;
-  }
 
   //
   // Measure invocation of ExitBootServices,
@@ -3453,11 +3438,6 @@ DriverEntry (
     Event = EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid, TPL_CALLBACK, MeasureSecureBootPolicy, NULL, &Registration);
     if (Event == NULL) {
       Status = EFI_OUT_OF_RESOURCES;
-      goto Degraded;
-    }
-    // Protocol notification can invoke measurement synchronously.
-    if (mTcgDxeData.MeasurementFailed) {
-      Status = EFI_DEVICE_ERROR;
       goto Degraded;
     }
 
