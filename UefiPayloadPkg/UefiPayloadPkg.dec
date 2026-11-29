@@ -168,3 +168,14 @@ gUefiPayloadPkgTokenSpaceGuid.PcdPciAllocateMemoryAbove4GB|FALSE|BOOLEAN|0x00000
 #  default PK/KEK/db/dbx. If FALSE (legacy MrChromebox behavior), keys are
 #  enrolled but SecureBootEnable/SecureBoot remain disabled until toggled in setup.
 gUefiPayloadPkgTokenSpaceGuid.PcdSecureBootDefaultEnable|FALSE|BOOLEAN|0x0000002F
+
+## PCI device (bits 7:3) and function (bits 2:0) on bus 0 of the Intel LPSS
+#  I2C controller the Google Cr50 TPM is attached to. 0xFF if none.
+gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cPciDevFn|0xFF|UINT8|0x00000030
+## 7-bit I2C address of the Google Cr50 TPM.
+gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cAddress|0x50|UINT8|0x00000031
+## ACPI GPE, in the I/O GPE0 block, the TPM's ready interrupt is routed to.
+#  0xFFFFFFFF if none, in which case the TPM is not used.
+gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cReadyGpe|0xFFFFFFFF|UINT32|0x00000032
+## Maximum time in milliseconds to wait for the TPM's ready interrupt.
+gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cReadyTimeoutMs|100|UINT32|0x00000033

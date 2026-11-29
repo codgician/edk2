@@ -365,6 +365,24 @@ ParseTPMPPIInfo (
 }
 
 /**
+  Find the TPM 2.0 event log recorded by the bootloader.
+
+  @param  LogBase       Start of the event log
+  @param  LogSize       Size of the memory area holding the event log
+
+  @retval RETURN_NOT_FOUND   Not supported by Slim Bootloader.
+**/
+RETURN_STATUS
+EFIAPI
+ParseTpm2EventLog (
+  OUT VOID    **LogBase,
+  OUT UINT32  *LogSize
+  )
+{
+  return RETURN_NOT_FOUND;
+}
+
+/**
   Find the boot media (flash) layout passed in by bootloader
 
   @param  BootMediaInfo      Pointer to the BOOT_MEDIA_INFO structure

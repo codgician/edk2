@@ -236,6 +236,14 @@ BuildHobFromAcpi (
   );
 
 /**
+  Publish the bootloader's TPM 2.0 event log entries as HOBs for Tcg2Dxe.
+**/
+VOID
+BuildTpm2EventLogHobs (
+  VOID
+  );
+
+/**
   Allocates one or more pages .
 
   Allocates the number of pages of MemoryType and returns a pointer to the

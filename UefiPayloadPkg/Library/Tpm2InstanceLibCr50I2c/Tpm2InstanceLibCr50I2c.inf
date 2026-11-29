@@ -1,0 +1,56 @@
+## @file
+#  TPM 2.0 device instance for the Google Cr50 TPM on an Intel LPSS
+#  (Synopsys DesignWare) I2C controller.
+#
+#  Link it into Tcg2Dxe together with Tpm2DeviceLibRouterDxe in place of
+#  Tpm2InstanceLibDTpm. It registers as the discrete TPM 2.0 instance.
+#
+#  Copyright (c) 2026, codgician. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010005
+  BASE_NAME                      = Tpm2InstanceLibCr50I2c
+  FILE_GUID                      = FE21078A-342A-43A0-9350-4EA11CA832B3
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = NULL|DXE_DRIVER
+  CONSTRUCTOR                    = Tpm2InstanceLibCr50I2cConstructor
+
+#
+#  VALID_ARCHITECTURES           = IA32 X64
+#
+
+[Sources]
+  Cr50I2c.h
+  Cr50Ready.c
+  DwI2c.c
+  DwI2cRegs.h
+  Tpm2InstanceLibCr50I2c.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  SecurityPkg/SecurityPkg.dec
+  UefiPayloadPkg/UefiPayloadPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DebugLib
+  HobLib
+  IoLib
+  PciLib
+  PcdLib
+  TimerLib
+
+[Guids]
+  gUniversalPayloadAcpiTableGuid             ## CONSUMES
+
+[FixedPcd]
+  gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cPciDevFn        ## CONSUMES
+  gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cAddress         ## CONSUMES
+  gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cReadyGpe        ## CONSUMES
+  gUefiPayloadPkgTokenSpaceGuid.PcdTpmI2cReadyTimeoutMs  ## CONSUMES
