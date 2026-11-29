@@ -201,6 +201,27 @@ ParseTPMPPIInfo (
   );
 
 /**
+  Find the TPM 2.0 event log recorded by the bootloader.
+
+  The log uses the TCG PC Client crypto-agile format and starts with a
+  "Spec ID Event03" event. The caller validates its contents.
+
+  @param  LogBase       Start of the event log
+  @param  LogSize       Size of the memory area holding the event log
+
+  @retval RETURN_SUCCESS            Successfully found the event log area.
+  @retval RETURN_INVALID_PARAMETER  A parameter is NULL.
+  @retval RETURN_NOT_FOUND          The bootloader did not record an event log.
+
+**/
+RETURN_STATUS
+EFIAPI
+ParseTpm2EventLog (
+  OUT VOID    **LogBase,
+  OUT UINT32  *LogSize
+  );
+
+/**
   Find the boot media (flash) layout passed in by bootloader
 
   @param  BootMediaInfo      Pointer to the BOOT_MEDIA_INFO structure

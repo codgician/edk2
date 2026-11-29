@@ -1080,6 +1080,31 @@ ParseTPMPPIInfo (
 }
 
 /**
+  Find the TPM 2.0 event log recorded by coreboot.
+
+  @param  LogBase       Start of the event log
+  @param  LogSize       Size of the memory area holding the event log
+
+  @retval RETURN_SUCCESS            Successfully found the event log area.
+  @retval RETURN_INVALID_PARAMETER  A parameter is NULL.
+  @retval RETURN_NOT_FOUND          coreboot did not record an event log.
+
+**/
+RETURN_STATUS
+EFIAPI
+ParseTpm2EventLog (
+  OUT VOID    **LogBase,
+  OUT UINT32  *LogSize
+  )
+{
+  if ((LogBase == NULL) || (LogSize == NULL)) {
+    return RETURN_INVALID_PARAMETER;
+  }
+
+  return ParseCbMemTable (CBMEM_ID_TPM2_TCG_LOG, LogBase, LogSize);
+}
+
+/**
   Find the boot media (flash) layout passed in by bootloader
 
   @param  BootMediaInfo      Pointer to the BOOT_MEDIA_INFO structure

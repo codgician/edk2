@@ -369,4 +369,7 @@ struct cb_tpm_physical_presence {
 	UINT8 ppi_version;	/* BCD encoded */
 } __attribute__((packed));
 
+/* CBMEM area holding coreboot's TPM 2.0 event log (TCG PC Client format) */
+#define CBMEM_ID_TPM2_TCG_LOG  0x54504d32
+
 #endif // _COREBOOT_PEI_H_INCLUDED_
