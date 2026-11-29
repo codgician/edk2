@@ -226,6 +226,12 @@
   DEFINE TPM_ENABLE                     = TRUE
   DEFINE TPM2_ENABLE                    = TRUE
   DEFINE TPM1_ENABLE                    = TRUE
+  #
+  # Drive a Google Cr50 TPM on an Intel LPSS I2C controller instead of a
+  # memory-mapped TPM. The bootloader build passes the controller location
+  # and TPM interrupt GPE in the PcdTpmI2c* PCDs.
+  #
+  DEFINE TPM_CR50_I2C                   = FALSE
 
 [BuildOptions]
   *_*_*_CC_FLAGS                 = -D DISABLE_NEW_DEPRECATED_INTERFACES
@@ -1511,7 +1517,11 @@
   SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.inf {
     <LibraryClasses>
       Tpm2DeviceLib|SecurityPkg/Library/Tpm2DeviceLibRouter/Tpm2DeviceLibRouterDxe.inf
+!if $(TPM_CR50_I2C) == TRUE
+      NULL|UefiPayloadPkg/Library/Tpm2InstanceLibCr50I2c/Tpm2InstanceLibCr50I2c.inf
+!else
       NULL|SecurityPkg/Library/Tpm2DeviceLibDTpm/Tpm2InstanceLibDTpm.inf
+!endif
       HashLib|SecurityPkg/Library/HashLibBaseCryptoRouter/HashLibBaseCryptoRouterDxe.inf
       NULL|SecurityPkg/Library/HashInstanceLibSha1/HashInstanceLibSha1.inf
       NULL|SecurityPkg/Library/HashInstanceLibSha256/HashInstanceLibSha256.inf
