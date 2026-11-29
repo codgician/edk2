@@ -25,6 +25,7 @@
   UefiPayloadEntry.c
   LoadDxeCore.c
   AcpiTable.c
+  Tcg2EventLog.c
 
 [Sources.Ia32]
   X64/VirtualMemory.h
@@ -45,6 +46,7 @@
   MdeModulePkg/MdeModulePkg.dec
   UefiCpuPkg/UefiCpuPkg.dec
   UefiPayloadPkg/UefiPayloadPkg.dec
+  SecurityPkg/SecurityPkg.dec
 
 [LibraryClasses]
   BaseMemoryLib
@@ -74,6 +76,7 @@
   gEfiSmmStoreInfoHobGuid
   gEfiTcgPhysicalPresenceInfoHobGuid
   gEfiBootMediaInfoHobGuid
+  gTcgEvent2EntryHobGuid
 
 [FeaturePcd.IA32]
   gEfiMdeModulePkgTokenSpaceGuid.PcdDxeIplSwitchToLongMode      ## CONSUMES

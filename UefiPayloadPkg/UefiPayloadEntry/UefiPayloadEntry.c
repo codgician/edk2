@@ -436,6 +436,11 @@ BuildHobFromBl (
   }
 
   //
+  // Hand the measurements the bootloader logged over to Tcg2Dxe
+  //
+  BuildTpm2EventLogHobs ();
+
+  //
   // Create guid hob for boot media (CBFS) information
   //
   Status = ParseBootMediaInfo (&BootMediaInfo);
