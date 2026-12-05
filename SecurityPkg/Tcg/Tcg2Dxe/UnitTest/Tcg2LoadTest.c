@@ -5,7 +5,15 @@
 #define main ConsumerTestMain
 #include "Tcg2ConsumerTest.c"
 #undef main
+// The driver and DXE core entry-point headers declare the same symbols
+// differently; their shared include guard became #pragma once upstream.
+#define _ModuleEntryPoint            DxeCoreModuleEntryPoint
+#define EfiMain                      DxeCoreEfiMain
+#define ProcessModuleEntryPointList  DxeCoreProcessModuleEntryPointList
 #include <DxeMain.h>
+#undef _ModuleEntryPoint
+#undef EfiMain
+#undef ProcessModuleEntryPointList
 #include <Image/Image.c>
 
 EFI_GUID gEfiLoadedImageProtocolGuid = { 101 };
@@ -27,27 +35,6 @@ STATIC UINTN LoadedImages;
 STATIC UINTN ProtectedImages;
 STATIC UINTN DebugImages;
 STATIC VOID *Destination;
-
-BOOLEAN EFIAPI
-LogPerformanceMeasurementEnabled (
-  CONST UINTN Type
-  )
-{
-  return FALSE;
-}
-
-RETURN_STATUS EFIAPI
-LogPerformanceMeasurement (
-  CONST VOID *Caller,
-  CONST VOID *Guid,
-  CONST CHAR8 *String,
-  UINT64 Address,
-  UINT32 Identifier
-  )
-{
-  fail_msg ("unexpected performance record");
-  return RETURN_ABORTED;
-}
 
 STATIC EFI_STATUS EFIAPI
 AuthenticateImage (

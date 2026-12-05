@@ -1,8 +1,10 @@
 set(TCG2_SOURCES
   ${EDK_ROOT}/SecurityPkg/Library/Tpm2CommandLib/Tpm2Help.c
+  ${EDK_ROOT}/SecurityPkg/Library/Tpm2HelpLib/Tpm2Help.c
   ${EDK_ROOT}/MdePkg/Library/BaseLib/BitField.c
   ${EDK_ROOT}/MdePkg/Library/BaseLib/Math64.c
-  ${EDK_ROOT}/MdePkg/Library/BaseLib/RShiftU64.c)
+  ${EDK_ROOT}/MdePkg/Library/BaseLib/RShiftU64.c
+  ${EDK_ROOT}/MdePkg/Library/BaseLib/MultU64x32.c)
 sky1_host_test(tcg2_failure_latch PRELUDE TestPcd.h
   SOURCES Tcg2FailureTest.c ${TCG2_SOURCES})
 sky1_host_fuzz(tcg2_event_boundary_fuzz PRELUDE TestPcd.h
@@ -15,7 +17,6 @@ set(CONSUMER_SOURCES ${TCG2_SOURCES}
   ${EDK_ROOT}/MdePkg/Library/BaseSafeIntLib/SafeIntLib64.c
   ${EDK_ROOT}/MdePkg/Library/BasePeCoffLib/BasePeCoff.c
   ${EDK_ROOT}/MdePkg/Library/BasePeCoffLib/PeCoffLoaderEx.c
-  ${EDK_ROOT}/MdePkg/Library/BaseLib/MultU64x32.c
   ${EDK_ROOT}/MdePkg/Library/BaseLib/DivU64x32.c
   ${EDK_ROOT}/MdePkg/Library/UefiDevicePathLib/DevicePathUtilities.c
   ${EDK_ROOT}/MdePkg/Library/UefiDevicePathLib/UefiDevicePathLib.c
@@ -32,4 +33,5 @@ sky1_host_test(tcg2_image_load PRELUDE TestPcd.h DEFINES MDEPKG_NDEBUG
   SOURCES Tcg2LoadTest.c ${CONSUMER_SOURCES}
     ${EDK_ROOT}/MdePkg/Library/BaseLib/LinkedList.c
     ${EDK_ROOT}/MdePkg/Library/BasePeCoffExtraActionLibNull/PeCoffExtraActionLib.c
-  INCLUDES ${CONSUMER_INCLUDES} ${EDK_ROOT}/MdeModulePkg/Core/Dxe)
+  INCLUDES ${CONSUMER_INCLUDES} ${EDK_ROOT}/MdeModulePkg/Core/Dxe
+    ${EDK_ROOT}/MdeModulePkg/Core/PrivateInclude)

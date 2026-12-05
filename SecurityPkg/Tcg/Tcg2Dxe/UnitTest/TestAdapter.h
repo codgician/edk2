@@ -30,7 +30,7 @@ static EFI_STATUS                  ManufactureStatus, MaxSizeStatus;
 static CHAR8                       ConsoleOutput[4096];
 static UINTN                       RawFailures;
 static EFI_EVENT_NOTIFY            InitNotify[8];
-static UINT8                       InitLog[4096], InitFinalLog[4096];
+static UINT8                       InitAcpiLog[4096], InitLog[4096], InitFinalLog[4096];
 static CHAR8                       SerialOutput[4096];
 static UINTN                       SerialLength;
 EFI_SYSTEM_TABLE                   *gST;
@@ -134,8 +134,9 @@ AllocatePagesFail (
   if (++PageCalls == FailPage) {
     return EFI_OUT_OF_RESOURCES;
   }
-  assert (PageCalls <= 2);
-  *Address = (UINTN)(PageCalls == 1 ? InitLog : InitFinalLog);
+  assert (PageCalls <= 3);
+  // SetupEventLog allocates the ACPI log area, the event log, then the final log.
+  *Address = (UINTN)(PageCalls == 1 ? InitAcpiLog : PageCalls == 2 ? InitLog : InitFinalLog);
   return EFI_SUCCESS;
 }
 
@@ -410,7 +411,14 @@ EFI_GUID gEfiMpServiceProtocolGuid, gEfiVariableWriteArchProtocolGuid, gEfiReset
 EFI_GUID gEfiTcg2ProtocolGuid, gEfiTcg2FinalEventsTableGuid, gTpmErrorHobGuid;
 EFI_GUID gTpm2StartupLocalityHobGuid, gTcg800155PlatformIdEventHobGuid;
 EFI_GUID gEfiTpmDeviceInstanceNoneGuid, gEfiTpmDeviceInstanceTpm12Guid, gEfiTpmDeviceInstanceTpm20DtpmGuid;
-EFI_GUID gEfiEventExitBootServicesGuid, gEventExitBootServicesFailedGuid;
+EFI_GUID gEfiEventExitBootServicesGuid, gEventExitBootServicesFailedGuid, gTcg2EventLogScaledGuid;
+EFI_STATUS EFIAPI
+EfiEventGroupSignal (
+  CONST EFI_GUID *EventGroup
+  )
+{
+  return EFI_SUCCESS;
+}
 VOID *EFIAPI
 GetHobList (
   VOID
@@ -446,31 +454,21 @@ GetVariable2 (
 {
   abort ();
 }
+EFI_GUID gEfiCallerIdGuid;
 BOOLEAN EFIAPI
-PerformanceMeasurementEnabled (
-  VOID
+LogPerformanceMeasurementEnabled (
+  CONST UINTN Type
   )
 {
   return FALSE;
 }
 RETURN_STATUS EFIAPI
-StartPerformanceMeasurementEx (
-  CONST VOID *H,
-  CONST CHAR8 *T,
-  CONST CHAR8 *M,
-  UINT64 S,
-  UINT32 I
-  )
-{
-  abort ();
-}
-RETURN_STATUS EFIAPI
-EndPerformanceMeasurementEx (
-  CONST VOID *H,
-  CONST CHAR8 *T,
-  CONST CHAR8 *M,
-  UINT64 S,
-  UINT32 I
+LogPerformanceMeasurement (
+  CONST VOID *Caller,
+  CONST VOID *Guid,
+  CONST CHAR8 *String,
+  UINT64 Address,
+  UINT32 Identifier
   )
 {
   abort ();
