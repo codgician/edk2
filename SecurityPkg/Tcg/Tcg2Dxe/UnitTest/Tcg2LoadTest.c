@@ -293,8 +293,6 @@ LoadRecoveryImages (
     assert_int_equal (LoadedImages, 2);
     assert_int_equal (ProtectedImages, 2);
     assert_int_equal (DebugImages, 2);
-    printf ("LoadImage scenario=%lu: loader and kernel loaded, revocations=%lu, TPM-present=%u\n",
-            (unsigned long)Scenario, (unsigned long)RevokeCalls, mTcgDxeData.BsCap.TPMPresentFlag);
     if (Scenario == 0) {
       Destination = aligned_alloc (EFI_PAGE_SIZE, 6 * EFI_PAGE_SIZE);
       assert_non_null (Destination);
@@ -313,7 +311,6 @@ LoadRecoveryImages (
       assert_int_equal (((LOADED_IMAGE_PRIVATE_DATA *)Handle)->LoadImageStatus, EFI_SECURITY_VIOLATION);
       CoreUnloadAndCloseImage (Handle, FALSE);
       free (Destination);
-      printf ("LoadImage signature-policy rejections preserved: Access Denied, Security Violation\n");
     }
   }
   FreePool (mSecurity2Table);

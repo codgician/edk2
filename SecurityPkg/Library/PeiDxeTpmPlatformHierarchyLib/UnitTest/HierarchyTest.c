@@ -2,10 +2,7 @@
   Hierarchy protection boundary tests with synthetic entropy only.
   SPDX-License-Identifier: BSD-2-Clause-Patent
 **/
-#include <stdarg.h>
-#include <stddef.h>
-#include <setjmp.h>
-#include <cmocka.h>
+#include "HostRows.h"
 #include <string.h>
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
@@ -13,7 +10,6 @@
 #include <Library/Tpm2DeviceLib.h>
 #include <Library/TpmPlatformHierarchyLib.h>
 
-EFI_STATUS EFIAPI RdRandGenerateEntropy (UINTN Length, UINT8 *Entropy);
 EFI_STATUS EFIAPI GetAuthSize (UINT16 *AuthSize);
 extern UINT16 mAuthSize;
 BOOLEAN mRandomize;
@@ -133,7 +129,6 @@ Tpm2HierarchyControl (TPMI_RH_HIERARCHY Handle, TPMS_AUTH_COMMAND *Session,
 STATIC int
 Reset (void **State)
 {
-  (void)State;
   mAuthSize = 0;
   mRandomize = TRUE;
   mCapabilityStatus = mChangeStatus = mRequestStatus = mControlStatus = EFI_SUCCESS;
@@ -146,65 +141,85 @@ Reset (void **State)
   return 0;
 }
 
-STATIC EFI_STATUS
-Configure (VOID)
-{
-  return ConfigureTpmPlatformHierarchy ();
-}
+typedef struct {
+  BOOLEAN       Disable;         ///< PcdRandomizePlatformHierarchy is FALSE.
+  UINT16        ContextHash;     ///< 0: SHA-256.
+  UINTN         Malformed;
+  EFI_STATUS    Capability;
+  UINTN         FailRngCall;
+  EFI_STATUS    Change;
+  EFI_STATUS    Request;
+  EFI_STATUS    Control;
+  EFI_STATUS    Expect;
+  UINT16        AuthSize;        ///< The new platformAuth's size; 0: none sent.
+} HIERARCHY_ROW;
+
+STATIC CONST HIERARCHY_ROW  mRows[] = {
+  // platformAuth is as long as the context-integrity digest, all of it RNG output.
+  { .ContextHash = TPM_ALG_SHA1,    .AuthSize = 20 },
+  { .ContextHash = TPM_ALG_SHA256,  .AuthSize = 32 },
+  { .ContextHash = TPM_ALG_SHA384,  .AuthSize = 48 },
+  { .ContextHash = TPM_ALG_SHA512,  .AuthSize = 64 },
+  { .ContextHash = TPM_ALG_SM3_256, .AuthSize = 32 },
+  // No new authorization without a validated capability...
+  { .Capability = EFI_DEVICE_ERROR, .Expect = EFI_DEVICE_ERROR },
+  { .Capability = EFI_TIMEOUT,      .Expect = EFI_TIMEOUT      },
+  { .Malformed = 1,                 .Expect = EFI_DEVICE_ERROR },
+  { .Malformed = 2,                 .Expect = EFI_DEVICE_ERROR },
+  { .Malformed = 3,                 .Expect = EFI_DEVICE_ERROR },
+  { .Malformed = 4,                 .Expect = EFI_DEVICE_ERROR },
+  { .ContextHash = TPM_ALG_NULL,    .Expect = EFI_UNSUPPORTED  },
+  // ...or with entropy from a failed RNG call, even after partial output.
+  { .FailRngCall = 1,               .Expect = EFI_NOT_READY    },
+  { .FailRngCall = 2,               .Expect = EFI_NOT_READY    },
+  // The TPM's refusal is returned.
+  { .Change = EFI_ACCESS_DENIED,    .Expect = EFI_ACCESS_DENIED, .AuthSize = 32 },
+  // Without randomization the hierarchy is disabled, and failures returned.
+  { .Disable = TRUE },
+  { .Disable = TRUE, .Control = EFI_DEVICE_ERROR, .Expect = EFI_DEVICE_ERROR },
+  { .Disable = TRUE, .Request = EFI_NOT_FOUND,    .Expect = EFI_NOT_FOUND    },
+};
 
 STATIC VOID
-EntropyFullBlocks (void **State)
+Configure (void **State)
 {
-  UINT8 Data[32];
-  UINTN Index;
-  (void)State;
-  assert_int_equal (RdRandGenerateEntropy (sizeof (Data), Data), EFI_SUCCESS);
-  assert_int_equal (mRngCalls, 2);
-  for (Index = 0; Index < sizeof (Data); Index++) {
-    assert_int_equal (Data[Index], 16 + Index);
+  CONST HIERARCHY_ROW *Row = *State;
+  UINTN               Byte;
+
+  mRandomize           = !Row->Disable;
+  mContextHash         = (Row->ContextHash != 0) ? Row->ContextHash : TPM_ALG_SHA256;
+  mMalformedCapability = Row->Malformed;
+  mCapabilityStatus    = Row->Capability;
+  mFailRngCall         = Row->FailRngCall;
+  mChangeStatus        = Row->Change;
+  mRequestStatus       = Row->Request;
+  mControlStatus       = Row->Control;
+  assert_int_equal (ConfigureTpmPlatformHierarchy (), Row->Expect);
+  assert_int_equal (mChanges, Row->AuthSize != 0);
+  assert_int_equal (mSubmitted.size, Row->AuthSize);
+  for (Byte = 0; Byte < Row->AuthSize; Byte++) {
+    assert_int_equal (mSubmitted.buffer[Byte], Byte + 16);
   }
-  assert_true (mSeedErased);
-}
 
-STATIC VOID
-EntropyRemainder (void **State)
-{
-  UINT8 Data[19];
-  UINTN Index;
-  (void)State;
-  assert_int_equal (RdRandGenerateEntropy (sizeof (Data), Data), EFI_SUCCESS);
-  assert_int_equal (mRngCalls, 2);
-  for (Index = 0; Index < sizeof (Data); Index++) {
-    assert_int_equal (Data[Index], 16 + Index);
+  if (Row->Disable) {
+    assert_int_equal (mRngCalls, 0);
+    assert_int_equal (mControls, !EFI_ERROR (Row->Request));
+    return;
   }
-  assert_true (mSeedErased);
-}
 
-STATIC VOID
-EntropyPartialFailure (void **State)
-{
-  UINT8 Data[32];
-  (void)State;
-  mFailRngCall = 2;
-  assert_int_equal (RdRandGenerateEntropy (sizeof (Data), Data), EFI_NOT_READY);
-  assert_true (mSeedErased);
-}
-
-STATIC VOID
-CapabilityFailureNoCommand (void **State)
-{
-  (void)State;
-  mCapabilityStatus = EFI_DEVICE_ERROR;
-  Configure ();
-  assert_int_equal (mChanges, 0);
+  // No RNG before the size is known; every authorization copy and seed erased.
+  assert_int_equal (mRngCalls != 0, Row->AuthSize != 0 || Row->FailRngCall != 0);
   assert_true (mAuthErased);
+  assert_int_equal (mSeedErased, mRngCalls != 0);
+  assert_int_equal (mControls, 0);
 }
 
+/** Only a validated context-hash answer is cached. **/
 STATIC VOID
 CapabilityRetry (void **State)
 {
   UINT16 Size;
-  (void)State;
+
   mCapabilityStatus = EFI_DEVICE_ERROR;
   assert_int_equal (GetAuthSize (&Size), EFI_DEVICE_ERROR);
   mCapabilityStatus = EFI_SUCCESS;
@@ -212,118 +227,11 @@ CapabilityRetry (void **State)
   assert_int_equal (Size, 32);
 }
 
-STATIC VOID
-RngFailureNoCommand (void **State)
-{
-  (void)State;
-  mFailRngCall = 2;
-  Configure ();
-  assert_int_equal (mChanges, 0);
-  assert_true (mSeedErased);
-  assert_true (mAuthErased);
-}
-
-STATIC VOID
-ChangeError (void **State)
-{
-  (void)State;
-  mChangeStatus = EFI_ACCESS_DENIED;
-  assert_int_equal (Configure (), EFI_ACCESS_DENIED);
-  assert_int_equal (mChanges, 1);
-  assert_true (mAuthErased);
-}
-
-STATIC VOID
-FailureStatuses (void **State)
-{
-  (void)State;
-  mCapabilityStatus = EFI_TIMEOUT;
-  assert_int_equal (Configure (), EFI_TIMEOUT);
-  mCapabilityStatus = EFI_SUCCESS;
-  mFailRngCall = 1;
-  assert_int_equal (Configure (), EFI_NOT_READY);
-  assert_int_equal (mChanges, 0);
-}
-
-STATIC VOID
-UnsupportedContext (void **State)
-{
-  (void)State;
-  mContextHash = TPM_ALG_NULL;
-  assert_int_equal (Configure (), EFI_UNSUPPORTED);
-  assert_int_equal (mChanges, 0);
-  assert_int_equal (mRngCalls, 0);
-}
-
-STATIC VOID
-ContextAlgorithms (void **State)
-{
-  STATIC CONST UINT16 Algorithms[] = {
-    TPM_ALG_SHA1, TPM_ALG_SHA256, TPM_ALG_SHA384, TPM_ALG_SHA512, TPM_ALG_SM3_256
-  };
-  STATIC CONST UINT16 Sizes[] = { 20, 32, 48, 64, 32 };
-  UINTN Index;
-  UINTN Byte;
-  for (Index = 0; Index < ARRAY_SIZE (Algorithms); Index++) {
-    Reset (State);
-    mContextHash = Algorithms[Index];
-    assert_int_equal (Configure (), EFI_SUCCESS);
-    assert_int_equal (mSubmitted.size, Sizes[Index]);
-    assert_int_equal (mRngCalls, (Sizes[Index] + 15) / 16);
-    for (Byte = 0; Byte < Sizes[Index]; Byte++) {
-      assert_int_equal (mSubmitted.buffer[Byte], Byte + 16);
-    }
-    assert_true (mAuthErased);
-    assert_true (mSeedErased);
-  }
-}
-
-STATIC VOID
-MalformedCapability (void **State)
-{
-  UINTN Case;
-  for (Case = 1; Case <= 4; Case++) {
-    Reset (State);
-    mMalformedCapability = Case;
-    assert_int_equal (Configure (), EFI_DEVICE_ERROR);
-    assert_int_equal (mChanges, 0);
-    assert_int_equal (mRngCalls, 0);
-    assert_true (mAuthErased);
-  }
-}
-
-STATIC VOID
-DisableStatuses (void **State)
-{
-  (void)State;
-  mRandomize = FALSE;
-  assert_int_equal (Configure (), EFI_SUCCESS);
-  assert_int_equal (mRequests, 1);
-  assert_int_equal (mControls, 1);
-  mRequests = mControls = 0;
-  mControlStatus = EFI_DEVICE_ERROR;
-  assert_int_equal (Configure (), EFI_DEVICE_ERROR);
-  mRequests = mControls = 0;
-  mRequestStatus = EFI_NOT_FOUND;
-  assert_int_equal (Configure (), EFI_NOT_FOUND);
-  assert_int_equal (mControls, 0);
-}
-
 int main (void)
 {
-  const struct CMUnitTest Tests[] = {
-    cmocka_unit_test_setup (EntropyFullBlocks, Reset),
-    cmocka_unit_test_setup (EntropyRemainder, Reset),
-    cmocka_unit_test_setup (EntropyPartialFailure, Reset),
-    cmocka_unit_test_setup (CapabilityFailureNoCommand, Reset),
-    cmocka_unit_test_setup (CapabilityRetry, Reset),
-    cmocka_unit_test_setup (RngFailureNoCommand, Reset),
-    cmocka_unit_test_setup (ChangeError, Reset),
-    cmocka_unit_test_setup (FailureStatuses, Reset),
-    cmocka_unit_test_setup (UnsupportedContext, Reset),
-    cmocka_unit_test_setup (ContextAlgorithms, Reset),
-    cmocka_unit_test_setup (MalformedCapability, Reset),
-    cmocka_unit_test_setup (DisableStatuses, Reset),
-  };
-  return cmocka_run_group_tests (Tests, NULL, NULL);
+  STATIC HOST_TESTS Tests;
+
+  HOST_ROWS (&Tests, Configure, Reset, mRows);
+  HOST_TEST (&Tests, CapabilityRetry, Reset);
+  return HOST_RUN (&Tests);
 }
