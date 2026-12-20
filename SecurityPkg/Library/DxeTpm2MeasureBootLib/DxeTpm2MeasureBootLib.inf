@@ -61,6 +61,7 @@
   GptLib
   PrintLib
   SerialPortLib
+  Tpm2RevokeLib
   UefiLib
 
 [Guids]

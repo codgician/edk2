@@ -65,6 +65,7 @@
   Tcg2PhysicalPresenceLib
   PeCoffLib
   SerialPortLib
+  Tpm2RevokeLib
 
 [Guids]
   ## SOMETIMES_CONSUMES     ## Variable:L"SecureBoot"

@@ -4,7 +4,9 @@
   A TPM that fails after detection remains present: consumers must not take
   their TPM-absent success path. Hash, extend and incomplete-log failures
   poison PCRs 0-7 in every allocated bank before returning, then reject later
-  measurements. If that cap cannot be proved, boot stops. Initial absence
+  measurements. If that cap cannot be proved, the platform revokes the TPM
+  for the rest of this boot and Tcg2Dxe stops using it; boot stops only if
+  the platform cannot revoke it (Tpm2RevokeLib). Initial absence
   remains supported. Explicit extend-only error separators request the same
   irreversible cap. Image authorization may then permit recovery boot without
   claiming that a failed measurement succeeded.
@@ -54,6 +56,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/ReportStatusCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
 #include <Library/SerialPortLib.h>
+#include <Library/Tpm2RevokeLib.h>
 
 #define PERF_ID_TCG2_DXE  0x3120
 
@@ -96,6 +99,7 @@ typedef struct _TCG_DXE_DATA {
   EFI_TCG2_FINAL_EVENTS_TABLE         *FinalEventsTable[TCG_EVENT_LOG_AREA_COUNT_MAX];
   BOOLEAN                             MeasurementFailed;
   BOOLEAN                             PcrsCapped;
+  BOOLEAN                             Revoked;
 } TCG_DXE_DATA;
 
 TCG_DXE_DATA  mTcgDxeData = {
@@ -178,7 +182,12 @@ Tcg2Status (
   }
 }
 
-/** Do not permit a debugger-released CpuDeadLoop to resume unsafe boot. **/
+/**
+  PCR protection is unproven: revoke the TPM for this boot, or stop. A
+  revoked TPM stays present but is never used again: measurement is latched
+  failed and nothing more is submitted. Do not permit a debugger-released
+  CpuDeadLoop to resume unsafe boot.
+**/
 STATIC
 VOID
 EFIAPI
@@ -187,7 +196,18 @@ Tcg2BootStop (
   IN EFI_STATUS   Status
   )
 {
+  EFI_STATUS  RevokeStatus;
+
   Tcg2Status (Reason, Status);
+  RevokeStatus = Tpm2RevokeForBoot (Reason, Status);
+  if (!EFI_ERROR (RevokeStatus)) {
+    mTcgDxeData.Revoked           = TRUE;
+    mTcgDxeData.MeasurementFailed = TRUE;
+    Tcg2Status ("TPM revoked for this boot, continuing", Status);
+    return;
+  }
+
+  Tcg2Status ("TPM revocation unavailable, stopping", RevokeStatus);
   for (;;) {
     CpuDeadLoop ();
   }
@@ -278,13 +298,14 @@ CapPcrs (
   UINT32              Mask;
   EFI_STATUS          Status;
 
-  if (mTcgDxeData.PcrsCapped) {
+  if (mTcgDxeData.PcrsCapped || mTcgDxeData.Revoked) {
     return;
   }
 
   Status = GetPcrBanks (&Supported, &Active);
   if (EFI_ERROR (Status)) {
-    Tcg2BootStop ("PCR bank discovery failed, protection unproven, stopping", Status);
+    Tcg2BootStop ("PCR bank discovery failed, protection unproven", Status);
+    return;
   }
 
   ZeroMem (&Digests, sizeof (Digests));
@@ -304,13 +325,15 @@ CapPcrs (
   }
 
   if (Covered != Active) {
-    Tcg2BootStop ("PCR error digest unavailable, protection unproven, stopping", EFI_UNSUPPORTED);
+    Tcg2BootStop ("PCR error digest unavailable, protection unproven", EFI_UNSUPPORTED);
+    return;
   }
 
   for (Index = 0; Index < 8; Index++) {
     Status = Tpm2PcrExtend ((TPMI_DH_PCR)Index, &Digests);
     if (EFI_ERROR (Status)) {
-      Tcg2BootStop ("PCR cap failed, protection unproven, stopping", Status);
+      Tcg2BootStop ("PCR cap failed, protection unproven", Status);
+      return;
     }
   }
 
@@ -334,7 +357,10 @@ MeasurementResult (
   if (EFI_ERROR (Status) && !mTcgDxeData.MeasurementFailed) {
     mTcgDxeData.MeasurementFailed = TRUE;
     CapPcrs ();
-    Tcg2Status ("measurement failed, PCRs 0-7 capped, continuing", Status);
+    Tcg2Status (
+      mTcgDxeData.Revoked ? "measurement failed, TPM revoked, continuing" : "measurement failed, PCRs 0-7 capped, continuing",
+      Status
+      );
   }
 
   return Status;
@@ -1615,7 +1641,7 @@ Tcg2SubmitCommand (
     return EFI_INVALID_PARAMETER;
   }
 
-  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
+  if (!mTcgDxeData.BsCap.TPMPresentFlag || mTcgDxeData.Revoked) {
     return EFI_DEVICE_ERROR;
   }
 
@@ -2889,6 +2915,10 @@ ShutdownTpmOnReset (
   )
 {
   EFI_STATUS  Status;
+
+  if (mTcgDxeData.Revoked) {
+    return;
+  }
 
   Status = Tpm2Shutdown (TPM_SU_CLEAR);
   DEBUG ((DEBUG_VERBOSE, "Tpm2Shutdown (SU_CLEAR) - %r\n", Status));

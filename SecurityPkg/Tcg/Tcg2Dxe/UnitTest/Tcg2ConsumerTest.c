@@ -484,6 +484,27 @@ CapFailureStopsImageAuthorization (
   }
 
   assert_int_equal (CapCalls, 3);
+  assert_int_equal (RevokeCalls, 1);
+}
+
+STATIC VOID
+CapFailureRevokesAndAuthorizes (
+  VOID **State
+  )
+{
+  ResetConsumer ();
+  FailEventAllocation = TRUE;
+  FailCap = 3;
+  RevokeStatus = EFI_SUCCESS;
+  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
+  assert_int_equal (CapCalls, 3);
+  assert_int_equal (HashCalls, 0);
+  assert_int_equal (RevokeCalls, 1);
+  // Revocation never bypasses image verification.
+  VerificationStatus = EFI_SECURITY_VIOLATION;
+  assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
+  assert_int_equal (RevokeCalls, 1);
 }
 
 STATIC EFI_STATUS EFIAPI
@@ -522,6 +543,25 @@ UnprovenProtocolCapStopsAuthorization (
 
   mTcg2Protocol.HashLogExtendEvent = Original;
   assert_int_equal (CapCalls, 0);
+  assert_int_equal (RevokeCalls, 1);
+}
+
+STATIC VOID
+UnprovenProtocolCapRevokes (
+  VOID **State
+  )
+{
+  EFI_TCG2_HASH_LOG_EXTEND_EVENT Original;
+
+  ResetConsumer ();
+  Original = mTcg2Protocol.HashLogExtendEvent;
+  mTcg2Protocol.HashLogExtendEvent = RejectCapRequest;
+  FailEventAllocation = TRUE;
+  RevokeStatus = EFI_SUCCESS;
+  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  mTcg2Protocol.HashLogExtendEvent = Original;
+  assert_int_equal (CapCalls, 0);
+  assert_int_equal (RevokeCalls, 1);
 }
 
 STATIC VOID
@@ -601,7 +641,9 @@ main (
     cmocka_unit_test (LogInitializationFailureAllowsImages),
     cmocka_unit_test (AbsentTpmAllowsImagesWithoutCap),
     cmocka_unit_test (CapFailureStopsImageAuthorization),
+    cmocka_unit_test (CapFailureRevokesAndAuthorizes),
     cmocka_unit_test (UnprovenProtocolCapStopsAuthorization),
+    cmocka_unit_test (UnprovenProtocolCapRevokes),
     cmocka_unit_test (SignatureErrorStillDenies),
     cmocka_unit_test (MalformedImageStillDeniedAfterCap),
     cmocka_unit_test (CcFailurePolicyUnchanged),

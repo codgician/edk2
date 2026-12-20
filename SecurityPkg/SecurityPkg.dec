@@ -77,6 +77,10 @@
   #
   TpmPlatformHierarchyLib|Include/Library/TpmPlatformHierarchyLib.h
 
+  ##  @libraryclass  Revoke the TPM for the rest of this boot when PCR protection is unproven.
+  #
+  Tpm2RevokeLib|Include/Library/Tpm2RevokeLib.h
+
   ## @libraryclass  Provides interfaces about TCG storage generic command.
   #
   TcgStorageCoreLib|Include/Library/TcgStorageCoreLib.h

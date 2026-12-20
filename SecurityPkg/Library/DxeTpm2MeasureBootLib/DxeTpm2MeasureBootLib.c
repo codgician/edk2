@@ -47,6 +47,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/GptLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
+#include <Library/Tpm2RevokeLib.h>
 #include <Library/UefiLib.h>
 #include <Protocol/CcMeasurement.h>
 
@@ -94,6 +95,8 @@ Tcg2ImageRecoveryStatus (
   Tcg2Dxe confirms an all-bank cap even after measurement failure is latched.
   Request every PCR for compatibility with other TCG2 implementations. This
   path is independent of the failed measurement and needs no pool allocation.
+  An unconfirmed cap revokes the TPM for this boot, or stops if the platform
+  cannot revoke it (Tpm2RevokeLib).
 **/
 STATIC
 EFI_STATUS
@@ -132,7 +135,13 @@ Tcg2RecoverImageMeasurement (
                                         Event
                                         );
     if (EFI_ERROR (Status)) {
-      Tcg2ImageRecoveryStatus ("PCR cap unproven, stopping", Status);
+      Tcg2ImageRecoveryStatus ("PCR cap unproven", Status);
+      if (!EFI_ERROR (Tpm2RevokeForBoot ("image measurement PCR cap unproven", Status))) {
+        Tcg2ImageRecoveryStatus ("measurement failed, TPM revoked for this boot, continuing", MeasurementStatus);
+        return EFI_SUCCESS;
+      }
+
+      Tcg2ImageRecoveryStatus ("TPM revocation unavailable, stopping", Status);
       for (;;) {
         CpuDeadLoop ();
       }

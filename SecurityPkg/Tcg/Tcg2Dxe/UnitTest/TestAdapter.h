@@ -33,6 +33,8 @@ static EFI_EVENT_NOTIFY            InitNotify[8];
 static UINT8                       InitLog[4096], InitFinalLog[4096];
 static CHAR8                       SerialOutput[4096];
 static UINTN                       SerialLength;
+static EFI_STATUS                  RevokeStatus;
+static UINTN                       RevokeCalls, PcrQueries;
 EFI_SYSTEM_TABLE                   *gST;
 EFI_GUID gEfiPcAnsiGuid, gEfiVT100Guid, gEfiVT100PlusGuid, gEfiVTUTF8Guid;
 EFI_GUID gEfiUartDevicePathGuid, gEfiSasDevicePathGuid, gEfiDebugPortProtocolGuid;
@@ -161,11 +163,22 @@ CpuDeadLoop (
   longjmp (Stop, 1);
 }
 EFI_STATUS EFIAPI
+Tpm2RevokeForBoot (
+  CONST CHAR8 *Reason,
+  EFI_STATUS Status
+  )
+{
+  assert (Reason != NULL && EFI_ERROR (Status));
+  ++RevokeCalls;
+  return RevokeStatus;
+}
+EFI_STATUS EFIAPI
 Tpm2GetCapabilityPcrs (
   TPML_PCR_SELECTION *Pcrs
   )
 {
   static const TPMI_ALG_HASH Algs[] = { TPM_ALG_SHA1, TPM_ALG_SHA256, TPM_ALG_SHA384, TPM_ALG_SHA512, TPM_ALG_SM3_256 };
+  ++PcrQueries;
   if (RawFailures != 0) {
     --RawFailures;
     return EFI_DEVICE_ERROR;
@@ -327,6 +340,9 @@ ResetFixture (
   ConsoleOutput[0] = 0;
   mTcg2ConsoleClosed = FALSE;
   RawFailures = 0;
+  // The NULL Tpm2RevokeLib: upstream platforms keep the stop.
+  RevokeStatus = EFI_UNSUPPORTED;
+  RevokeCalls = PcrQueries = 0;
   SerialLength = 0;
   SerialOutput[0] = 0;
   gST = NULL;

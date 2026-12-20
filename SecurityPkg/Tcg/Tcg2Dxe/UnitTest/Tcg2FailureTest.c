@@ -86,6 +86,129 @@ CapFailure (
     fail_msg ("Unproven PCR cap returned to caller");
   }
   assert_int_equal (CapCalls, 3);
+  assert_int_equal (RevokeCalls, 1);
+}
+
+// A platform that cannot revoke (any error) keeps the stop at every site.
+static void
+RevokeRefusedStops (
+  void **State
+  )
+{
+  static const EFI_STATUS Refusals[] = { EFI_UNSUPPORTED, EFI_DEVICE_ERROR, EFI_NOT_FOUND };
+
+  for (UINTN Refusal = 0; Refusal < ARRAY_SIZE (Refusals); ++Refusal) {
+    for (UINTN Site = 0; Site < 2; ++Site) {
+      ResetFixture ();
+      RevokeStatus = Refusals[Refusal];
+      InjectStatus = EFI_DEVICE_ERROR;
+      if (Site == 0) {
+        CapabilityStatus = EFI_DEVICE_ERROR;
+      } else {
+        FailCap = 5;
+      }
+      ExpectStop = TRUE;
+      if (setjmp (Stop) == 0) {
+        Measure (EFI_TCG2_EXTEND_ONLY, EV_EFI_BOOT_SERVICES_APPLICATION);
+        fail_msg ("Refused revocation released control");
+      }
+      assert_int_equal (RevokeCalls, 1);
+      assert_false (mTcgDxeData.Revoked);
+    }
+  }
+}
+
+// After a revocation Tcg2Dxe continues capped-degraded and submits nothing.
+static void
+RevokedCapFailures (
+  void **State
+  )
+{
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY Cap;
+  UINT8                            Command[10] = { 0x80, 0x01, 0, 0, 0, 10, 0, 0, 0x01, 0x7c };
+  UINT8                            Response[64];
+  UINTN                            Caps, Queries;
+
+  for (UINTN Site = 0; Site < 4; ++Site) {
+    ResetFixture ();
+    RevokeStatus = EFI_SUCCESS;
+    InjectStatus = EFI_DEVICE_ERROR;
+    mTcgDxeData.BsCap.MaxCommandSize  = sizeof (Command);
+    mTcgDxeData.BsCap.MaxResponseSize = sizeof (Response);
+    if (Site == 0) {
+      CapabilityStatus = EFI_DEVICE_ERROR;
+    } else if (Site == 1) {
+      BadSelection = 1;
+    } else if (Site == 2) {
+      ActualBanks = 0;
+    } else {
+      FailCap = 3;
+    }
+    assert_int_equal (Measure (EFI_TCG2_EXTEND_ONLY, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
+    assert_int_equal (RevokeCalls, 1);
+    assert_true (mTcgDxeData.Revoked);
+    assert_false (mTcgDxeData.PcrsCapped);
+    Caps    = CapCalls;
+    Queries = PcrQueries;
+
+    InjectStatus = EFI_SUCCESS;
+    assert_int_equal (Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
+    assert_int_equal (Measure (PE_COFF_IMAGE, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
+    for (UINTN Pcr = 0; Pcr < 8; ++Pcr) {
+      // A cap request gets nothing more from the TPM.
+      struct {
+        UINT32 Size;
+        EFI_TCG2_EVENT_HEADER Header;
+        UINT32 Data;
+      } Separator = {
+        sizeof (Separator), { sizeof (EFI_TCG2_EVENT_HEADER), EFI_TCG2_EVENT_HEADER_VERSION, Pcr, EV_SEPARATOR }, 1
+      };
+      assert_int_equal (Tcg2HashLogExtendEvent (&mTcg2Protocol, EFI_TCG2_EXTEND_ONLY, (UINTN)&Separator.Data, 4,
+                                                (EFI_TCG2_EVENT *)&Separator), EFI_SUCCESS);
+    }
+    // The Tpm2SubmitCommand and Tpm2Shutdown stubs abort if reached.
+    assert_int_equal (Tcg2SubmitCommand (&mTcg2Protocol, sizeof (Command), Command, sizeof (Response), Response),
+                      EFI_DEVICE_ERROR);
+    ShutdownTpmOnReset (EfiResetCold, EFI_SUCCESS, 0, NULL);
+    OnExitBootServices (NULL, NULL);
+    OnExitBootServicesFailed (NULL, NULL);
+    assert_int_equal (HashCalls, 1);
+    assert_int_equal (CapCalls, Caps);
+    assert_int_equal (PcrQueries, Queries);
+    assert_int_equal (RevokeCalls, 1);
+
+    // Still present: consumers must not take the TPM-absent success path.
+    ZeroMem (&Cap, sizeof (Cap));
+    Cap.Size = sizeof (Cap);
+    assert_int_equal (Tcg2GetCapability (&mTcg2Protocol, &Cap), EFI_SUCCESS);
+    assert_true (Cap.TPMPresentFlag);
+  }
+}
+
+// Discovery that fails for good during setup revokes and publishes the
+// capped-degraded service instead of stopping.
+static void
+InitRevoked (
+  void **State
+  )
+{
+  ResetFixture ();
+  AllowInit = TRUE;
+  FailPage = 0;
+  CapabilityStatus = EFI_DEVICE_ERROR;
+  RevokeStatus = EFI_SUCCESS;
+  gEfiTpmDeviceInstanceTpm20DtpmGuid.Data1 = 1;
+  assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
+  assert_int_equal (RevokeCalls, 1);
+  assert_int_equal (PcrQueries, 2);
+  assert_int_equal (CapCalls, 0);
+  assert_true (ProtocolPublished);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  assert_int_equal (Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
+  OnExitBootServices (NULL, NULL);
+  assert_int_equal (HashCalls, 0);
+  assert_int_equal (PcrQueries, 2);
+  assert_int_equal (RevokeCalls, 1);
 }
 static void
 AllBanks (
@@ -170,6 +293,7 @@ BankFailures (
       fail_msg ("Unprovable bank selection released control");
     }
     assert_int_equal (CapCalls, 0);
+    assert_int_equal (RevokeCalls, 1);
   }
 }
 static void
@@ -277,6 +401,7 @@ InitUnknownBank (
     DriverEntry (NULL, NULL);
     fail_msg ("Unknown active bank released control");
   }
+  assert_int_equal (RevokeCalls, 1);
   assert_int_equal (PageCalls, 0);
   assert_int_equal (CapCalls, 0);
   assert_int_equal (HashCalls, 0);
@@ -368,7 +493,9 @@ main (
   const struct CMUnitTest Tests[] = {
     cmocka_unit_test (ExtendError), cmocka_unit_test (HashError), cmocka_unit_test (PeError),
     cmocka_unit_test (LogFull), cmocka_unit_test (LogTruncated), cmocka_unit_test (FinalFull),
-    cmocka_unit_test (CapFailure), cmocka_unit_test (AllBanks),
+    cmocka_unit_test (CapFailure), cmocka_unit_test (RevokeRefusedStops),
+    cmocka_unit_test (RevokedCapFailures), cmocka_unit_test (InitRevoked),
+    cmocka_unit_test (AllBanks),
     cmocka_unit_test (HeaderOverflow), cmocka_unit_test (ExplicitSeparator),
     cmocka_unit_test (BankFailures), cmocka_unit_test (InitLogFailure),
     cmocka_unit_test (InitAbsence), cmocka_unit_test (InitUnknownBank),
