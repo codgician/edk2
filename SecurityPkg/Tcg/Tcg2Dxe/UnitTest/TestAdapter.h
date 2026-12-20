@@ -117,17 +117,7 @@ CreateInitEvent (
 }
 
 static EFI_STATUS EFIAPI
-CreateEventEx (
-  UINT32 Type,
-  EFI_TPL Tpl,
-  EFI_EVENT_NOTIFY Notify,
-  CONST VOID *Context,
-  CONST EFI_GUID *Group,
-  EFI_EVENT *Event
-  )
-{
-  return CreateInitEvent (Notify, Event);
-}
+CreateEventEx (UINT32 Type, EFI_TPL Tpl, EFI_EVENT_NOTIFY Notify, CONST VOID *Context, CONST EFI_GUID *Group, EFI_EVENT *Event) { return CreateInitEvent (Notify, Event); }
 static EFI_STATUS EFIAPI
 AllocatePagesFail (
   EFI_ALLOCATE_TYPE Type,
@@ -146,12 +136,7 @@ AllocatePagesFail (
 }
 
 static EFI_TPL EFIAPI
-Raise (
-  EFI_TPL Tpl
-  )
-{
-  return TPL_APPLICATION;
-}
+Raise (EFI_TPL Tpl) { return TPL_APPLICATION; }
 static VOID EFIAPI
 Restore (
   EFI_TPL Tpl
@@ -279,33 +264,11 @@ HashStart (
 #endif
 }
 EFI_STATUS EFIAPI
-HashUpdate (
-  HASH_HANDLE Handle,
-  VOID *Data,
-  UINTN Size
-  )
-{
-  abort ();
-}
+HashUpdate (HASH_HANDLE Handle, VOID *Data, UINTN Size) { abort (); }
 EFI_STATUS EFIAPI
-HashCompleteAndExtend (
-  HASH_HANDLE Handle,
-  TPMI_DH_PCR Pcr,
-  VOID *Data,
-  UINTN Size,
-  TPML_DIGEST_VALUES *Digests
-  )
-{
-  abort ();
-}
+HashCompleteAndExtend (HASH_HANDLE Handle, TPMI_DH_PCR Pcr, VOID *Data, UINTN Size, TPML_DIGEST_VALUES *Digests) { abort (); }
 EFI_STATUS EFIAPI
-ReportStatusCode (
-  EFI_STATUS_CODE_TYPE Type,
-  EFI_STATUS_CODE_VALUE Value
-  )
-{
-  return EFI_SUCCESS;
-}
+ReportStatusCode (EFI_STATUS_CODE_TYPE Type, EFI_STATUS_CODE_VALUE Value) { return EFI_SUCCESS; }
 
 static VOID
 ResetFixture (
@@ -377,136 +340,40 @@ Measure (
   return Tcg2HashLogExtendEvent (&This, Flags, (UINTN)Event.Data, sizeof(Event.Data), (EFI_TCG2_EVENT *)&Event);
 }
 BOOLEAN EFIAPI
-ReportProgressCodeEnabled (
-  VOID
-  )
-{
-  return FALSE;
-}
+ReportProgressCodeEnabled (VOID) { return FALSE; }
 BOOLEAN EFIAPI
-ReportErrorCodeEnabled (
-  VOID
-  )
-{
-  return FALSE;
-}
+ReportErrorCodeEnabled (VOID) { return FALSE; }
 BOOLEAN EFIAPI
-ReportDebugCodeEnabled (
-  VOID
-  )
-{
-  return FALSE;
-}
+ReportDebugCodeEnabled (VOID) { return FALSE; }
 EFI_STATUS EFIAPI
-Tpm2SubmitCommand (
-  UINT32 A,
-  UINT8 *B,
-  UINT32 *C,
-  UINT8 *D
-  )
-{
-  abort ();
-}
+Tpm2SubmitCommand (UINT32 A, UINT8 *B, UINT32 *C, UINT8 *D) { abort (); }
 UINT32 EFIAPI
-Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (
-  UINT32 A,
-  UINT32 B
-  )
-{
-  abort ();
-}
+Tcg2PhysicalPresenceLibSubmitRequestToPreOSFunction (UINT32 A, UINT32 B) { abort (); }
 UINT32 EFIAPI
-Tcg2PhysicalPresenceLibReturnOperationResponseToOsFunction (
-  UINT32 *A,
-  UINT32 *B
-  )
-{
-  abort ();
-}
+Tcg2PhysicalPresenceLibReturnOperationResponseToOsFunction (UINT32 *A, UINT32 *B) { abort (); }
 EFI_GUID gEfiMpServiceProtocolGuid, gEfiVariableWriteArchProtocolGuid, gEfiResetNotificationProtocolGuid;
 EFI_GUID gEfiTcg2ProtocolGuid, gEfiTcg2FinalEventsTableGuid, gTpmErrorHobGuid;
 EFI_GUID gTpm2StartupLocalityHobGuid, gTcg800155PlatformIdEventHobGuid;
 EFI_GUID gEfiTpmDeviceInstanceNoneGuid, gEfiTpmDeviceInstanceTpm12Guid, gEfiTpmDeviceInstanceTpm20DtpmGuid;
 EFI_GUID gEfiEventExitBootServicesGuid, gEventExitBootServicesFailedGuid;
 VOID *EFIAPI
-GetHobList (
-  VOID
-  )
-{
-  assert (AllowInit);
-  return &FinalTable;
-}
+GetHobList (VOID) { assert (AllowInit); return &FinalTable; }
 VOID *EFIAPI
-GetNextGuidHob (
-  CONST EFI_GUID *Guid,
-  CONST VOID *Hob
-  )
-{
-  assert (AllowInit);
-  return NULL;
-}
+GetNextGuidHob (CONST EFI_GUID *Guid, CONST VOID *Hob) { assert (AllowInit); return NULL; }
 VOID *EFIAPI
-GetFirstGuidHob (
-  CONST EFI_GUID *Guid
-  )
-{
-  assert (AllowInit);
-  return PeiError && Guid == &gTpmErrorHobGuid ? &FinalTable : NULL;
-}
+GetFirstGuidHob (CONST EFI_GUID *Guid) { assert (AllowInit); return PeiError && Guid == &gTpmErrorHobGuid ? &FinalTable : NULL; }
 EFI_STATUS EFIAPI
-GetVariable2 (
-  CONST CHAR16 *Name,
-  CONST EFI_GUID *Guid,
-  VOID **Value,
-  UINTN *Size
-  )
-{
-  abort ();
-}
+GetVariable2 (CONST CHAR16 *Name, CONST EFI_GUID *Guid, VOID **Value, UINTN *Size) { abort (); }
 BOOLEAN EFIAPI
-PerformanceMeasurementEnabled (
-  VOID
-  )
-{
-  return FALSE;
-}
+PerformanceMeasurementEnabled (VOID) { return FALSE; }
 RETURN_STATUS EFIAPI
-StartPerformanceMeasurementEx (
-  CONST VOID *H,
-  CONST CHAR8 *T,
-  CONST CHAR8 *M,
-  UINT64 S,
-  UINT32 I
-  )
-{
-  abort ();
-}
+StartPerformanceMeasurementEx (CONST VOID *H, CONST CHAR8 *T, CONST CHAR8 *M, UINT64 S, UINT32 I) { abort (); }
 RETURN_STATUS EFIAPI
-EndPerformanceMeasurementEx (
-  CONST VOID *H,
-  CONST CHAR8 *T,
-  CONST CHAR8 *M,
-  UINT64 S,
-  UINT32 I
-  )
-{
-  abort ();
-}
+EndPerformanceMeasurementEx (CONST VOID *H, CONST CHAR8 *T, CONST CHAR8 *M, UINT64 S, UINT32 I) { abort (); }
 EFI_STATUS EFIAPI
-Tpm2Shutdown (
-  TPM_SU Type
-  )
-{
-  abort ();
-}
+Tpm2Shutdown (TPM_SU Type) { abort (); }
 EFI_STATUS EFIAPI
-Tpm2RequestUseTpm (
-  VOID
-  )
-{
-  assert (AllowInit);
-  return RequestStatus;
-}
+Tpm2RequestUseTpm (VOID) { assert (AllowInit); return RequestStatus; }
 EFI_STATUS EFIAPI
 Tpm2GetCapabilityManufactureID (
   UINT32 *Id
@@ -549,12 +416,4 @@ EfiCreateProtocolNotifyEvent (
   return EFI_ERROR (CreateInitEvent (Notify, &Event)) ? NULL : Event;
 }
 EFI_STATUS EFIAPI
-EfiCreateEventReadyToBootEx (
-  EFI_TPL Tpl,
-  EFI_EVENT_NOTIFY Notify,
-  VOID *Context,
-  EFI_EVENT *Event
-  )
-{
-  return CreateInitEvent (Notify, Event);
-}
+EfiCreateEventReadyToBootEx (EFI_TPL Tpl, EFI_EVENT_NOTIFY Notify, VOID *Context, EFI_EVENT *Event) { return CreateInitEvent (Notify, Event); }
