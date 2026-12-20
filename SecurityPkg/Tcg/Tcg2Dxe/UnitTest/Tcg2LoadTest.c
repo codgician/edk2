@@ -334,13 +334,14 @@ InvalidImagesDenied (
   gSecurity2 = &Security2;
   LoadedImages = 0;
 
-  // Fails measurement validation: denied before any TPM command.
+  // Fails measurement validation: denied before the PCR extend.
   MakeCertificateOverrun (Loader.Bytes);
   Handle = NULL;
   assert_int_equal (CoreLoadImage (FALSE, &ParentImage, &ImagePath.File.Header,
                                    Loader.Bytes, sizeof (Loader.Bytes), &Handle), EFI_UNSUPPORTED);
   assert_null (Handle);
   assert_int_equal (LoadedImages, 0);
+  assert_int_equal (ExtendCalls, 0);
   assert_int_equal (RevokeCalls, 0);
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
 

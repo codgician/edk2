@@ -347,19 +347,30 @@ Authorize (
            FALSE
            );
 }
-/** Later images load unmeasured and without another revocation. **/
+/** Image authorization printed no recovery decision. **/
+STATIC VOID
+AssertNoImageDecision (
+  VOID
+  )
+{
+  assert_null (strstr (SerialOutput, "TPM ImageMeasure:"));
+}
+
+/** Later images load unmeasured, without another revocation or decision. **/
 STATIC VOID
 AssertLaterImagesUnmeasured (
   VOID
   )
 {
   UINTN Hashes = HashCalls;
+  UINTN Output = SerialLength;
 
   AssertAbsent (EFI_SUCCESS);
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   assert_int_equal (HashCalls, Hashes);
   assert_int_equal (RevokeCalls, 1);
+  assert_int_equal (SerialLength, Output);
 }
 
 STATIC VOID
@@ -372,7 +383,7 @@ FirstFailureAllowsLoaderAndKernel (
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   assert_int_equal (HashCalls, 1);
   assert_int_equal (RevokeCalls, 1);
-  assert_int_not_equal (SerialOutput[0], 0);
+  AssertDecision ("TPM ImageMeasure:", "continuing");
   AssertLaterImagesUnmeasured ();
   assert_int_equal (VerificationCalls, 3);
 }
@@ -460,6 +471,7 @@ PreparationFailuresRevoke (
     ResetConsumer ();
     InjectPreparationFault (Fault);
     assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+    AssertDecision ("TPM ImageMeasure:", "continuing");
     mTcg2Protocol.HashLogExtendEvent = Original;
     FvFailure = 0;
     GptDevice = FALSE;
@@ -485,6 +497,7 @@ LogInitializationFailureAllowsImages (
   assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
   AllowInit = FALSE;
   assert_int_equal (RevokeCalls, 1);
+  AssertDecision ("TPM Tcg2Dxe:", "continuing");
   AssertLaterImagesUnmeasured ();
   assert_int_equal (HashCalls, 0);
 }
@@ -500,6 +513,7 @@ AbsentTpmAllowsImagesWithoutRevocation (
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
   assert_int_equal (RevokeCalls, 0);
   assert_int_equal (HashCalls, 0);
+  AssertNoImageDecision ();
 }
 
 // Without a revocable TPM, a failed measurement never authorizes an image.
@@ -523,6 +537,7 @@ RefusedRevocationStopsAuthorization (
 
     assert_int_equal (RevokeCalls, RevokeMissing ? 0 : 1);
     assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+    AssertDecision ("TPM ImageMeasure:", "stopping");
   }
 }
 
@@ -531,15 +546,20 @@ SignatureErrorStillDenies (
   VOID **State
   )
 {
+  UINTN Output;
+
   ResetConsumer ();
   InjectStatus = EFI_DEVICE_ERROR;
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  Output = SerialLength;
   VerificationStatus = EFI_SECURITY_VIOLATION;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
   VerificationStatus = EFI_ACCESS_DENIED;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_ACCESS_DENIED);
   assert_int_equal (VerificationCalls, 3);
   assert_int_equal (RevokeCalls, 1);
+  // Denied by verification: measurement never ran, so no decision.
+  assert_int_equal (SerialLength, Output);
 }
 
 // A malformed image is not a measurement failure: it cannot buy its load
@@ -554,6 +574,7 @@ MalformedImageDeniedWithoutRevocation (
   assert_true (EFI_ERROR (Authorize (Kernel.Bytes)));
   assert_int_equal (RevokeCalls, 0);
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  AssertNoImageDecision ();
 }
 
 /**
@@ -572,7 +593,7 @@ MakeCertificateOverrun (
 }
 
 // An image that loads but fails measurement validation is denied, as
-// upstream does, before any TPM command and without a revocation.
+// upstream does, before the PCR extend and without a revocation.
 STATIC VOID
 MalformedMeasurementDeniedWithoutRevocation (
   VOID **State
@@ -586,10 +607,27 @@ MalformedMeasurementDeniedWithoutRevocation (
   assert_int_equal (PeCoffLoaderGetImageInfo (&Context), RETURN_SUCCESS);
   assert_int_equal (Authorize (Loader.Bytes), EFI_UNSUPPORTED);
   assert_int_equal (HashCalls, 1);
+  assert_int_equal (ExtendCalls, 0);
   assert_int_equal (RevokeCalls, 0);
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
   assert_int_equal (mTcgDxeData.BsCap.ActivePcrBanks, EFI_TCG2_BOOT_HASH_ALG_SHA256);
   assert_int_equal (VerificationCalls, 1);
+  AssertNoImageDecision ();
+}
+
+// A healthy measurement extends and logs the image, with no decision.
+STATIC VOID
+ImageMeasured (
+  VOID **State
+  )
+{
+  ResetConsumer ();
+  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  assert_int_equal (ExtendCalls, 1);
+  assert_int_equal (RevokeCalls, 0);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  assert_true (mTcgDxeData.EventLogAreaStruct[1].EventLogSize > 0);
+  AssertNoImageDecision ();
 }
 
 STATIC VOID
@@ -624,6 +662,7 @@ main (
     cmocka_unit_test (SignatureErrorStillDenies),
     cmocka_unit_test (MalformedImageDeniedWithoutRevocation),
     cmocka_unit_test (MalformedMeasurementDeniedWithoutRevocation),
+    cmocka_unit_test (ImageMeasured),
     cmocka_unit_test (CcFailurePolicyUnchanged)
   };
   return cmocka_run_group_tests (Tests, NULL, NULL);

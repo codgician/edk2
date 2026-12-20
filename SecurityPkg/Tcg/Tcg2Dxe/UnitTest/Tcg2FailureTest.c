@@ -80,6 +80,7 @@ MeasurementFaultsRevoke (
     assert_int_equal (MeasureWithFault (Fault), FaultStatus[Fault]);
     assert_int_equal (RevokeCalls, 1);
     assert_int_equal (RevokedWith, FaultStatus[Fault]);
+    AssertDecision ("TPM Tcg2Dxe:", "continuing");
     AssertAbsent (EFI_SUCCESS);
     AssertNoTpmIo ();
     assert_int_equal (RevokeCalls, 1);
@@ -97,6 +98,8 @@ MalformedPeImageNotRevoked (
   InjectStatus = EFI_UNSUPPORTED;
   assert_int_equal (Measure (PE_COFF_IMAGE, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_UNSUPPORTED);
   assert_int_equal (RevokeCalls, 0);
+  // No fault, so no revocation decision.
+  assert_int_equal (SerialLength, 0);
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
   assert_int_equal (mTcgDxeData.BsCap.ActivePcrBanks, EFI_TCG2_BOOT_HASH_ALG_SHA256);
   InjectStatus = EFI_SUCCESS;
@@ -165,6 +168,7 @@ SetupFaultsRevoke (
     assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
     assert_int_equal (RevokeCalls, 1);
     assert_int_equal (RevokedWith, Row->Revoked);
+    AssertDecision ("TPM Tcg2Dxe:", "continuing");
     assert_int_equal (ProtocolPublished, !FailPublish);
     // The listener is recorded only if it registered, before the failure.
     assert_ptr_equal (RevokedNotify, FailPublish ? Tcg2OnRevoked : NULL);
@@ -231,7 +235,7 @@ RevokeRefusedStops (
       }
       assert_int_equal (RevokeCalls, RevokeMissing ? 0 : 1);
       assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
-      assert_int_not_equal (SerialOutput[0], 0);
+      AssertDecision ("TPM Tcg2Dxe:", "stopping");
     }
   }
 }
@@ -304,7 +308,7 @@ FinalMeasurementSerialOnly (
     (Exit == 0 ? OnExitBootServices : OnExitBootServicesFailed) (NULL, NULL);
     assert_int_equal (RevokeCalls, 1);
     AssertAbsent (EFI_SUCCESS);
-    assert_int_not_equal (SerialOutput[0], 0);
+    AssertDecision ("TPM Tcg2Dxe:", "continuing");
     assert_string_equal (ConsoleOutput, "");
     gST = NULL;
   }

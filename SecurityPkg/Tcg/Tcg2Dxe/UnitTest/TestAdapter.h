@@ -13,7 +13,7 @@ EFI_BOOT_SERVICES *                gBS;
 static EFI_BOOT_SERVICES           BootServices;
 static EFI_STATUS                  InjectStatus;
 static UINT32                      ActualBanks;
-static UINTN                       HashCalls;
+static UINTN                       HashCalls, ExtendCalls;
 static jmp_buf                     Stop;
 static BOOLEAN                     ExpectStop;
 static UINT8                       Log[4096], FinalLog[4096];
@@ -220,6 +220,28 @@ AssertAbsent (
     assert (Location == 0 && Last == 0 && !Truncated);
   }
 }
+/**
+  The last serial line, printed after the outcome was known, is Source's
+  decision with Outcome ("stopping" or "continuing").
+**/
+static VOID
+AssertDecision (
+  CONST CHAR8 *Source,
+  CONST CHAR8 *Outcome
+  )
+{
+  CONST CHAR8 *End;
+  CONST CHAR8 *Line;
+
+  assert (SerialLength >= 2 && strcmp (SerialOutput + SerialLength - 2, "\r\n") == 0);
+  End  = SerialOutput + SerialLength - 2;
+  Line = End;
+  while (Line > SerialOutput && Line[-1] != '\n') {
+    --Line;
+  }
+  assert (strncmp (Line, Source, strlen (Source)) == 0);
+  assert (strstr (Line, Outcome) != NULL && strstr (Line, Outcome) < End);
+}
 EFI_STATUS EFIAPI
 Tpm2GetCapabilityPcrs (
   TPML_PCR_SELECTION *Pcrs
@@ -272,7 +294,7 @@ PeCoffLoaderGetImageInfo (
   return InjectStatus;
 }
 #endif
-// The consumer tests hash real images; no image reaches the TPM extend.
+// The consumer tests hash real images and count PCR extends.
 EFI_STATUS EFIAPI
 HashStart (
   HASH_HANDLE *Handle
@@ -300,7 +322,24 @@ HashUpdate (
 #endif
 }
 EFI_STATUS EFIAPI
-HashCompleteAndExtend (HASH_HANDLE Handle, TPMI_DH_PCR Pcr, VOID *Data, UINTN Size, TPML_DIGEST_VALUES *Digests) { abort (); }
+HashCompleteAndExtend (
+  HASH_HANDLE Handle,
+  TPMI_DH_PCR Pcr,
+  VOID *Data,
+  UINTN Size,
+  TPML_DIGEST_VALUES *Digests
+  )
+{
+#ifdef TCG2_CONSUMER_TEST
+  ++ExtendCalls;
+  ZeroMem (Digests, sizeof (*Digests));
+  Digests->count              = 1;
+  Digests->digests[0].hashAlg = TPM_ALG_SHA256;
+  return EFI_SUCCESS;
+#else
+  abort ();
+#endif
+}
 EFI_STATUS EFIAPI
 ReportStatusCode (EFI_STATUS_CODE_TYPE Type, EFI_STATUS_CODE_VALUE Value) { return EFI_SUCCESS; }
 
@@ -320,7 +359,7 @@ ResetFixture (
   mTcgDxeData.FinalEventLogAreaStruct[1].Laml = sizeof(FinalLog);
   ActualBanks                                 = EFI_TCG2_BOOT_HASH_ALG_SHA256 | EFI_TCG2_BOOT_HASH_ALG_SHA384;
   InjectStatus                                = EFI_SUCCESS;
-  HashCalls                                   = 0;
+  HashCalls = ExtendCalls                     = 0;
   ExpectStop                                  = FALSE;
   AllowInit                                   = FALSE;
   RequestStatus                               = CapabilityStatus = EFI_SUCCESS;

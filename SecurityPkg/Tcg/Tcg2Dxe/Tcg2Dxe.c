@@ -1507,7 +1507,7 @@ Tcg2HashLogExtendEvent (
       }
     } else if (Status == EFI_UNSUPPORTED) {
       //
-      // The image failed PE/COFF validation before any TPM command: it is
+      // The image failed PE/COFF validation before the PCR extend: it is
       // malformed, not a TPM fault. As upstream, the caller denies it.
       //
       return Status;
