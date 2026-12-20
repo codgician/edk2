@@ -5,8 +5,17 @@
 #include "TestAdapter.h"
 
 typedef enum {
-  ExtendError, HashError, PeError, LogFull, LogTruncated, FinalLogFull, MeasurementFaults
+  ExtendError, HashError, LogFull, LogTruncated, FinalLogFull, MeasurementFaults
 } MEASUREMENT_FAULT;
+
+// What each fault returns to the caller, and revokes with.
+static const EFI_STATUS FaultStatus[MeasurementFaults] = {
+  [ExtendError] = EFI_DEVICE_ERROR, [HashError] = EFI_OUT_OF_RESOURCES, [LogFull] = EFI_VOLUME_FULL,
+  [LogTruncated] = EFI_VOLUME_FULL, [FinalLogFull] = EFI_VOLUME_FULL
+};
+
+// The production capability before DriverEntry fills it in.
+static EFI_TCG2_BOOT_SERVICE_CAPABILITY InitialCap;
 
 /** Inject one measurement fault, measure, and return the caller's status. **/
 static EFI_STATUS
@@ -21,9 +30,6 @@ MeasureWithFault (
     case HashError:
       InjectStatus = EFI_OUT_OF_RESOURCES;
       return Measure (EFI_TCG2_EXTEND_ONLY, EV_EFI_BOOT_SERVICES_APPLICATION);
-    case PeError:
-      InjectStatus = EFI_UNSUPPORTED;
-      return Measure (PE_COFF_IMAGE, EV_EFI_BOOT_SERVICES_APPLICATION);
     case LogFull:
       mTcgDxeData.EventLogAreaStruct[1].Laml = 0;
       return Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION);
@@ -71,13 +77,66 @@ MeasurementFaultsRevoke (
     ResetFixture ();
     // Tcg2Dxe reports its own revocation without the platform's signal.
     RevokedNotify = NULL;
-    assert_true (EFI_ERROR (MeasureWithFault (Fault)));
+    assert_int_equal (MeasureWithFault (Fault), FaultStatus[Fault]);
     assert_int_equal (RevokeCalls, 1);
-    AssertAbsent ();
+    assert_int_equal (RevokedWith, FaultStatus[Fault]);
+    AssertAbsent (EFI_SUCCESS);
     AssertNoTpmIo ();
     assert_int_equal (RevokeCalls, 1);
   }
 }
+
+// A PE image that fails validation is malformed, not a TPM fault: the caller
+// gets EFI_UNSUPPORTED to deny it, and the TPM stays present.
+static void
+MalformedPeImageNotRevoked (
+  void **State
+  )
+{
+  ResetFixture ();
+  InjectStatus = EFI_UNSUPPORTED;
+  assert_int_equal (Measure (PE_COFF_IMAGE, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_UNSUPPORTED);
+  assert_int_equal (RevokeCalls, 0);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  assert_int_equal (mTcgDxeData.BsCap.ActivePcrBanks, EFI_TCG2_BOOT_HASH_ALG_SHA256);
+  InjectStatus = EFI_SUCCESS;
+  assert_int_equal (Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_SUCCESS);
+  assert_int_equal (RevokeCalls, 0);
+}
+
+typedef struct {
+  BOOLEAN          PeiError;
+  EFI_STATUS       Manufacture, MaxSize, Capability;
+  UINTN            BadSelection;
+  BOOLEAN          NoBanks;
+  UINTN            FailPage;
+  EFI_STATUS       Table;
+  BOOLEAN          FailPublish;
+  EFI_EVENT_NOTIFY FailNotify;
+  // The status revoked with, and GetEventLog's TCG 2 status afterwards.
+  EFI_STATUS       Revoked, Log;
+} SETUP_FAULT;
+
+static const SETUP_FAULT SetupFaults[] = {
+  { .PeiError = TRUE, .Revoked = EFI_DEVICE_ERROR, .Log = EFI_INVALID_PARAMETER },
+  { .Manufacture = EFI_DEVICE_ERROR, .Revoked = EFI_DEVICE_ERROR, .Log = EFI_INVALID_PARAMETER },
+  { .MaxSize = EFI_DEVICE_ERROR, .Revoked = EFI_DEVICE_ERROR, .Log = EFI_INVALID_PARAMETER },
+  { .Capability = EFI_DEVICE_ERROR, .Revoked = EFI_DEVICE_ERROR, .Log = EFI_INVALID_PARAMETER },
+  // An unknown algorithm, then a bank with only part of PCRs 0-7 allocated.
+  { .BadSelection = 1, .Revoked = EFI_COMPROMISED_DATA, .Log = EFI_INVALID_PARAMETER },
+  { .BadSelection = 2, .Revoked = EFI_COMPROMISED_DATA, .Log = EFI_INVALID_PARAMETER },
+  { .NoBanks = TRUE, .Revoked = EFI_NOT_FOUND, .Log = EFI_INVALID_PARAMETER },
+  { .FailPage = 1, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailPage = 2, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .Table = EFI_OUT_OF_RESOURCES, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailPublish = TRUE, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = OnReadyToBoot, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = OnExitBootServices, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = OnExitBootServicesFailed, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = MeasureSecureBootPolicy, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = OnResetNotificationInstall, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+  { .FailNotify = Tcg2OnRevoked, .Revoked = EFI_OUT_OF_RESOURCES, .Log = EFI_SUCCESS },
+};
 
 // Every setup fault after detection revokes once and publishes an absent TPM.
 static void
@@ -85,29 +144,32 @@ SetupFaultsRevoke (
   void **State
   )
 {
-  for (UINTN Fault = 0; Fault < 15; ++Fault) {
+  for (UINTN Index = 0; Index < ARRAY_SIZE (SetupFaults); ++Index) {
+    CONST SETUP_FAULT *Row = &SetupFaults[Index];
+
     ResetFixture ();
-    RevokedNotify = NULL;
-    AllowInit = TRUE;
-    switch (Fault) {
-      case 0: PeiError = TRUE; break;
-      case 1: ManufactureStatus = EFI_DEVICE_ERROR; break;
-      case 2: MaxSizeStatus = EFI_DEVICE_ERROR; break;
-      case 3: CapabilityStatus = EFI_DEVICE_ERROR; break;
-      case 4: BadSelection = 1; break;
-      case 5: ActualBanks = 0; break;
-      case 6: FailPage = 1; break;
-      case 7: FailPage = 2; break;
-      case 8: TableStatus = EFI_OUT_OF_RESOURCES; break;
-      case 9: FailPublish = TRUE; break;
-      default: FailEvent = Fault - 9; break;
-    }
+    mTcgDxeData.BsCap = InitialCap;
+    RevokedNotify     = NULL;
+    AllowInit         = TRUE;
+    PeiError          = Row->PeiError;
+    ManufactureStatus = Row->Manufacture;
+    MaxSizeStatus     = Row->MaxSize;
+    CapabilityStatus  = Row->Capability;
+    BadSelection      = Row->BadSelection;
+    ActualBanks       = Row->NoBanks ? 0 : ActualBanks;
+    FailPage          = Row->FailPage;
+    TableStatus       = Row->Table;
+    FailPublish       = Row->FailPublish;
+    FailNotify        = Row->FailNotify;
     gEfiTpmDeviceInstanceTpm20DtpmGuid.Data1 = 1;
     assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
     assert_int_equal (RevokeCalls, 1);
+    assert_int_equal (RevokedWith, Row->Revoked);
     assert_int_equal (ProtocolPublished, !FailPublish);
+    // The listener is recorded only if it registered, before the failure.
+    assert_ptr_equal (RevokedNotify, FailPublish ? Tcg2OnRevoked : NULL);
     AllowInit = FALSE;
-    AssertAbsent ();
+    AssertAbsent (Row->Log);
     AssertNoTpmIo ();
     assert_int_equal (HashCalls, 0);
     assert_int_equal (RevokeCalls, 1);
@@ -133,9 +195,11 @@ ExternalRevocationReportsAbsent (
   assert_int_equal (Tcg2GetCapability (&mTcg2Protocol, &Cap), EFI_SUCCESS);
   assert_true (Cap.TPMPresentFlag);
   assert_int_equal (Cap.ActivePcrBanks, ActualBanks);
+  // Registered in the revoked event group, at TPL_NOTIFY.
   assert_ptr_equal (RevokedNotify, Tcg2OnRevoked);
+  assert_int_equal (RevokedTpl, TPL_NOTIFY);
   RevokedNotify (NULL, NULL);
-  AssertAbsent ();
+  AssertAbsent (EFI_SUCCESS);
   AssertNoTpmIo ();
   assert_int_equal (RevokeCalls, 0);
 }
@@ -229,18 +293,21 @@ FinalMeasurementSerialOnly (
   EFI_SYSTEM_TABLE Table = { 0 };
   EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL Output = { 0 };
 
-  // ExitBootServices has terminated the map: a failed final measurement
-  // still revokes and reports, but console output would allocate pool.
-  ResetFixture ();
-  Table.ConOut = &Output;
-  gST = &Table;
-  InjectStatus = EFI_DEVICE_ERROR;
-  OnExitBootServices (NULL, NULL);
-  assert_int_equal (RevokeCalls, 1);
-  AssertAbsent ();
-  assert_int_not_equal (SerialOutput[0], 0);
-  assert_string_equal (ConsoleOutput, "");
-  gST = NULL;
+  // Once ExitBootServices is called, whether or not it succeeds, a failed
+  // final measurement still revokes and reports, but console output would
+  // allocate pool and change the OS's memory map.
+  for (UINTN Exit = 0; Exit < 2; ++Exit) {
+    ResetFixture ();
+    Table.ConOut = &Output;
+    gST = &Table;
+    InjectStatus = EFI_DEVICE_ERROR;
+    (Exit == 0 ? OnExitBootServices : OnExitBootServicesFailed) (NULL, NULL);
+    assert_int_equal (RevokeCalls, 1);
+    AssertAbsent (EFI_SUCCESS);
+    assert_int_not_equal (SerialOutput[0], 0);
+    assert_string_equal (ConsoleOutput, "");
+    gST = NULL;
+  }
 }
 
 int
@@ -249,10 +316,12 @@ main (
   )
 {
   const struct CMUnitTest Tests[] = {
-    cmocka_unit_test (MeasurementFaultsRevoke), cmocka_unit_test (SetupFaultsRevoke),
+    cmocka_unit_test (MeasurementFaultsRevoke), cmocka_unit_test (MalformedPeImageNotRevoked),
+    cmocka_unit_test (SetupFaultsRevoke),
     cmocka_unit_test (ExternalRevocationReportsAbsent), cmocka_unit_test (RevokeRefusedStops),
     cmocka_unit_test (InitAbsence), cmocka_unit_test (HeaderOverflow),
     cmocka_unit_test (ConsoleDecisionVisible), cmocka_unit_test (FinalMeasurementSerialOnly)
   };
+  InitialCap = mTcgDxeData.BsCap;
   return cmocka_run_group_tests (Tests, NULL, NULL);
 }

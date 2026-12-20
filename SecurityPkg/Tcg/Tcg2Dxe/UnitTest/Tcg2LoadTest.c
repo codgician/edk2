@@ -317,11 +317,54 @@ LoadRecoveryImages (
   mSecurity2Table = NULL;
 }
 
+// The loader denies invalid images whether or not the TPM was revoked, and
+// a denied image never revokes it.
+STATIC VOID
+InvalidImagesDenied (
+  VOID **State
+  )
+{
+  EFI_SECURITY2_ARCH_PROTOCOL Security2 = { AuthenticateImage };
+  EFI_HANDLE Handle;
+
+  ResetConsumer ();
+  ZeroMem (&ParentImage, sizeof (ParentImage));
+  ParentImage.Signature = LOADED_IMAGE_PRIVATE_DATA_SIGNATURE;
+  InitializeListHead (&mAvailableEmulators);
+  gSecurity2 = &Security2;
+  LoadedImages = 0;
+
+  // Fails measurement validation: denied before any TPM command.
+  MakeCertificateOverrun (Loader.Bytes);
+  Handle = NULL;
+  assert_int_equal (CoreLoadImage (FALSE, &ParentImage, &ImagePath.File.Header,
+                                   Loader.Bytes, sizeof (Loader.Bytes), &Handle), EFI_UNSUPPORTED);
+  assert_null (Handle);
+  assert_int_equal (LoadedImages, 0);
+  assert_int_equal (RevokeCalls, 0);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+
+  // After a revocation, measurement is skipped but the loader still denies.
+  InjectStatus = EFI_DEVICE_ERROR;
+  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
+  assert_int_equal (RevokeCalls, 1);
+  ZeroMem (Kernel.Bytes, sizeof (Kernel.Bytes));
+  Handle = NULL;
+  assert_true (EFI_ERROR (CoreLoadImage (FALSE, &ParentImage, &ImagePath.File.Header,
+                                         Kernel.Bytes, sizeof (Kernel.Bytes), &Handle)));
+  assert_null (Handle);
+  assert_int_equal (RevokeCalls, 1);
+  // One hash for each measured image; none for the invalid one.
+  assert_int_equal (HashCalls, 2);
+  FreePool (mSecurity2Table);
+  mSecurity2Table = NULL;
+}
+
 int
 main (
   void
   )
 {
-  const struct CMUnitTest Tests[] = { cmocka_unit_test (LoadRecoveryImages) };
+  const struct CMUnitTest Tests[] = { cmocka_unit_test (LoadRecoveryImages), cmocka_unit_test (InvalidImagesDenied) };
   return cmocka_run_group_tests (Tests, NULL, NULL);
 }

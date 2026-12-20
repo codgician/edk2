@@ -152,8 +152,8 @@ MeasurePeImageAndExtend (
   );
 
 /**
-  Set once ExitBootServices has terminated the memory map. Console output
-  allocates pool, which would change the map the OS has already accepted.
+  Set once ExitBootServices has been called, whether or not it succeeds.
+  Console output allocates pool, which would change the map the OS holds.
 **/
 STATIC BOOLEAN  mTcg2ConsoleClosed;
 
@@ -1505,6 +1505,12 @@ Tcg2HashLogExtendEvent (
       if ((Flags & EFI_TCG2_EXTEND_ONLY) == 0) {
         Status = TcgDxeLogHashEvent (&DigestList, &NewEventHdr, Event->Event);
       }
+    } else if (Status == EFI_UNSUPPORTED) {
+      //
+      // The image failed PE/COFF validation before any TPM command: it is
+      // malformed, not a TPM fault. As upstream, the caller denies it.
+      //
+      return Status;
     }
   } else {
     Status = TcgDxeHashLogExtendEvent (
@@ -2778,6 +2784,8 @@ OnExitBootServicesFailed (
   )
 {
   EFI_STATUS  Status;
+
+  mTcg2ConsoleClosed = TRUE;
 
   //
   // Measure invocation of ExitBootServices,

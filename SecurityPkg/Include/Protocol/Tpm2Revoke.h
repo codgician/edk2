@@ -15,8 +15,10 @@
   { 0x43e20ab7, 0x8e19, 0x45e0, { 0xba, 0xc1, 0x64, 0xd8, 0x02, 0x36, 0x19, 0xb1 } }
 
 ///
-/// Signaled after each successful revocation, so that Tcg2Dxe reports the
-/// TPM absent whichever module revoked it.
+/// Signaled once, by the first successful revocation, if that is made before
+/// ExitBootServices starts, so that Tcg2Dxe reports the TPM absent whichever
+/// module revoked it. Repeated requests and revocations once ExitBootServices
+/// has started do not signal it; Tcg2Dxe records its own revocations directly.
 ///
 #define EDKII_TPM2_REVOKED_EVENT_GROUP_GUID \
   { 0xc746884a, 0xca2f, 0x4aeb, { 0x9c, 0x2f, 0x4a, 0x74, 0x5e, 0x65, 0x5a, 0x8a } }

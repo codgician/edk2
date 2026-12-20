@@ -355,7 +355,7 @@ AssertLaterImagesUnmeasured (
 {
   UINTN Hashes = HashCalls;
 
-  AssertAbsent ();
+  AssertAbsent (EFI_SUCCESS);
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   assert_int_equal (HashCalls, Hashes);
@@ -556,6 +556,42 @@ MalformedImageDeniedWithoutRevocation (
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
 }
 
+/**
+  Give the image a certificate table that the PE/COFF loader accepts but
+  that, with the image's sections, extends past the end of the file.
+**/
+STATIC VOID
+MakeCertificateOverrun (
+  UINT8 *Image
+  )
+{
+  EFI_IMAGE_NT_HEADERS64 *Nt = (VOID *)(Image + 0x80);
+
+  Nt->OptionalHeader.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_SECURITY].VirtualAddress = 0;
+  Nt->OptionalHeader.DataDirectory[EFI_IMAGE_DIRECTORY_ENTRY_SECURITY].Size           = sizeof (Loader.Bytes) - 0x400;
+}
+
+// An image that loads but fails measurement validation is denied, as
+// upstream does, before any TPM command and without a revocation.
+STATIC VOID
+MalformedMeasurementDeniedWithoutRevocation (
+  VOID **State
+  )
+{
+  PE_COFF_LOADER_IMAGE_CONTEXT Context = { .Handle = Loader.Bytes, .ImageRead = DxeTpm2MeasureBootLibImageRead };
+
+  ResetConsumer ();
+  MakeCertificateOverrun (Loader.Bytes);
+  mTcg2ImageSize = sizeof (Loader.Bytes);
+  assert_int_equal (PeCoffLoaderGetImageInfo (&Context), RETURN_SUCCESS);
+  assert_int_equal (Authorize (Loader.Bytes), EFI_UNSUPPORTED);
+  assert_int_equal (HashCalls, 1);
+  assert_int_equal (RevokeCalls, 0);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  assert_int_equal (mTcgDxeData.BsCap.ActivePcrBanks, EFI_TCG2_BOOT_HASH_ALG_SHA256);
+  assert_int_equal (VerificationCalls, 1);
+}
+
 STATIC VOID
 CcFailurePolicyUnchanged (
   VOID **State
@@ -587,6 +623,7 @@ main (
     cmocka_unit_test (RefusedRevocationStopsAuthorization),
     cmocka_unit_test (SignatureErrorStillDenies),
     cmocka_unit_test (MalformedImageDeniedWithoutRevocation),
+    cmocka_unit_test (MalformedMeasurementDeniedWithoutRevocation),
     cmocka_unit_test (CcFailurePolicyUnchanged)
   };
   return cmocka_run_group_tests (Tests, NULL, NULL);

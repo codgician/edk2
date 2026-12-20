@@ -1012,7 +1012,11 @@ MeasureImage:
                ImageContext.ImageType,
                DevicePathNode
                );
-    RecoverMeasurement = TRUE;
+    //
+    // EFI_UNSUPPORTED is a malformed image, not a TPM fault: deny it as
+    // upstream does, without revoking the TPM.
+    //
+    RecoverMeasurement = (Status != EFI_UNSUPPORTED);
   }
 
   //

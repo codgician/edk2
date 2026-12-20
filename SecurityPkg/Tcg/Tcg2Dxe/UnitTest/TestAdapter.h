@@ -22,20 +22,23 @@ static BOOLEAN                     AllowInit;
 static EFI_STATUS                  RequestStatus, CapabilityStatus;
 static UINTN                       BadSelection;
 static UINTN                       PageCalls;
-static UINTN                       FailPage, FailEvent, EventCalls;
+static UINTN                       FailPage;
+// The listener whose registration fails, selected by callback.
+static EFI_EVENT_NOTIFY            FailNotify;
 static BOOLEAN                     ProtocolPublished, FailPublish, PeiError;
 static EFI_STATUS                  TableStatus;
 static EFI_STATUS                  ManufactureStatus, MaxSizeStatus;
 static CHAR8                       ConsoleOutput[4096];
-static EFI_EVENT_NOTIFY            InitNotify[8];
 static UINT8                       InitLog[4096], InitFinalLog[4096];
 static CHAR8                       SerialOutput[4096];
 static UINTN                       SerialLength;
-static EFI_STATUS                  RevokeStatus;
+static EFI_STATUS                  RevokeStatus, RevokedWith;
 static UINTN                       RevokeCalls, PcrQueries;
 static BOOLEAN                     RevokeMissing;
-// Tcg2Dxe's listener in the revoked event group, as DriverEntry registers it.
+// Tcg2Dxe's listener in the revoked event group, recorded only once its
+// registration succeeds, with the TPL it was registered at.
 static EFI_EVENT_NOTIFY            RevokedNotify;
+static EFI_TPL                     RevokedTpl;
 EFI_GUID gEdkiiTpm2RevokeProtocolGuid, gEdkiiTpm2RevokedEventGroupGuid;
 EFI_SYSTEM_TABLE                   *gST;
 EFI_GUID gEfiPcAnsiGuid, gEfiVT100Guid, gEfiVT100PlusGuid, gEfiVTUTF8Guid;
@@ -99,25 +102,37 @@ InstallTable (
 
 static EFI_STATUS
 CreateInitEvent (
+  EFI_TPL Tpl,
   EFI_EVENT_NOTIFY Notify,
+  CONST EFI_GUID *Group,
   EFI_EVENT *Event
   )
 {
   assert (AllowInit);
-  assert (EventCalls < ARRAY_SIZE (InitNotify));
-  if (Notify == Tcg2OnRevoked) {
-    RevokedNotify = Notify;
-  }
-  InitNotify[EventCalls++] = Notify;
-  if (EventCalls == FailEvent) {
+  if (Notify == FailNotify) {
     return EFI_OUT_OF_RESOURCES;
   }
-  *Event = (EFI_EVENT)(UINTN)EventCalls;
+  if (Group == &gEdkiiTpm2RevokedEventGroupGuid) {
+    RevokedNotify = Notify;
+    RevokedTpl    = Tpl;
+  }
+  *Event = (EFI_EVENT)(UINTN)1;
   return EFI_SUCCESS;
 }
 
 static EFI_STATUS EFIAPI
-CreateEventEx (UINT32 Type, EFI_TPL Tpl, EFI_EVENT_NOTIFY Notify, CONST VOID *Context, CONST EFI_GUID *Group, EFI_EVENT *Event) { return CreateInitEvent (Notify, Event); }
+CreateEventEx (
+  UINT32 Type,
+  EFI_TPL Tpl,
+  EFI_EVENT_NOTIFY Notify,
+  CONST VOID *Context,
+  CONST EFI_GUID *Group,
+  EFI_EVENT *Event
+  )
+{
+  assert (Type == EVT_NOTIFY_SIGNAL);
+  return CreateInitEvent (Tpl, Notify, Group, Event);
+}
 static EFI_STATUS EFIAPI
 AllocatePagesFail (
   EFI_ALLOCATE_TYPE Type,
@@ -160,6 +175,7 @@ RevokeForBoot (
 {
   assert (Reason != NULL && EFI_ERROR (Status));
   ++RevokeCalls;
+  RevokedWith = Status;
   if (!EFI_ERROR (RevokeStatus) && (RevokedNotify != NULL)) {
     RevokedNotify (NULL, NULL);
   }
@@ -180,9 +196,13 @@ LocateRevoke (
   *Interface = &RevokeProtocol;
   return EFI_SUCCESS;
 }
+/**
+  Both bank readings are empty. A TCG 2 log that setup had enabled reads as
+  empty; one it never reached is an unsupported format (EFI_INVALID_PARAMETER).
+**/
 static VOID
 AssertAbsent (
-  VOID
+  EFI_STATUS LogStatus
   )
 {
   EFI_TCG2_BOOT_SERVICE_CAPABILITY Cap = { .Size = sizeof (Cap) };
@@ -192,9 +212,11 @@ AssertAbsent (
 
   assert (Tcg2GetCapability (&mTcg2Protocol, &Cap) == EFI_SUCCESS);
   assert (!Cap.TPMPresentFlag);
+  assert (Cap.ActivePcrBanks == 0);
   assert (Tcg2GetActivePCRBanks (&mTcg2Protocol, &Banks) == EFI_SUCCESS);
   assert (Banks == 0);
-  if (Tcg2GetEventLog (&mTcg2Protocol, EFI_TCG2_EVENT_LOG_FORMAT_TCG_2, &Location, &Last, &Truncated) == EFI_SUCCESS) {
+  assert (Tcg2GetEventLog (&mTcg2Protocol, EFI_TCG2_EVENT_LOG_FORMAT_TCG_2, &Location, &Last, &Truncated) == LogStatus);
+  if (LogStatus == EFI_SUCCESS) {
     assert (Location == 0 && Last == 0 && !Truncated);
   }
 }
@@ -250,6 +272,7 @@ PeCoffLoaderGetImageInfo (
   return InjectStatus;
 }
 #endif
+// The consumer tests hash real images; no image reaches the TPM extend.
 EFI_STATUS EFIAPI
 HashStart (
   HASH_HANDLE *Handle
@@ -257,14 +280,25 @@ HashStart (
 {
 #ifdef TCG2_CONSUMER_TEST
   ++HashCalls;
-  assert (EFI_ERROR (InjectStatus));
+  *Handle = 0;
   return InjectStatus;
 #else
   abort ();
 #endif
 }
 EFI_STATUS EFIAPI
-HashUpdate (HASH_HANDLE Handle, VOID *Data, UINTN Size) { abort (); }
+HashUpdate (
+  HASH_HANDLE Handle,
+  VOID *Data,
+  UINTN Size
+  )
+{
+#ifdef TCG2_CONSUMER_TEST
+  return EFI_SUCCESS;
+#else
+  abort ();
+#endif
+}
 EFI_STATUS EFIAPI
 HashCompleteAndExtend (HASH_HANDLE Handle, TPMI_DH_PCR Pcr, VOID *Data, UINTN Size, TPML_DIGEST_VALUES *Digests) { abort (); }
 EFI_STATUS EFIAPI
@@ -293,9 +327,8 @@ ResetFixture (
   BadSelection                                = 0;
   PageCalls                                   = 0;
   ZeroMem (&BootServices, sizeof (BootServices));
-  ZeroMem (InitNotify, sizeof (InitNotify));
   FailPage = 0;
-  FailEvent = EventCalls = 0;
+  FailNotify = NULL;
   ProtocolPublished = FailPublish = PeiError = FALSE;
   TableStatus = EFI_SUCCESS;
   ManufactureStatus = MaxSizeStatus = EFI_SUCCESS;
@@ -305,6 +338,8 @@ ResetFixture (
   RevokeStatus = EFI_SUCCESS;
   RevokeMissing = FALSE;
   RevokedNotify = Tcg2OnRevoked;
+  RevokedTpl = TPL_NOTIFY;
+  RevokedWith = EFI_SUCCESS;
   RevokeCalls = PcrQueries = 0;
   SerialLength = 0;
   SerialOutput[0] = 0;
@@ -413,7 +448,7 @@ EfiCreateProtocolNotifyEvent (
   )
 {
   EFI_EVENT Event;
-  return EFI_ERROR (CreateInitEvent (Notify, &Event)) ? NULL : Event;
+  return EFI_ERROR (CreateInitEvent (Tpl, Notify, NULL, &Event)) ? NULL : Event;
 }
 EFI_STATUS EFIAPI
-EfiCreateEventReadyToBootEx (EFI_TPL Tpl, EFI_EVENT_NOTIFY Notify, VOID *Context, EFI_EVENT *Event) { return CreateInitEvent (Notify, Event); }
+EfiCreateEventReadyToBootEx (EFI_TPL Tpl, EFI_EVENT_NOTIFY Notify, VOID *Context, EFI_EVENT *Event) { return CreateInitEvent (Tpl, Notify, NULL, Event); }
