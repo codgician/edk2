@@ -1,15 +1,11 @@
 /** @file
   This module implements Tcg2 Protocol.
 
-  A TPM that fails after detection remains present: consumers must not take
-  their TPM-absent success path. Hash, extend and incomplete-log failures
-  poison PCRs 0-7 in every allocated bank before returning, then reject later
-  measurements. If that cap cannot be proved, the platform revokes the TPM
-  for the rest of this boot and Tcg2Dxe stops using it; boot stops only if
-  the platform cannot revoke it (Tpm2RevokeLib). Initial absence
-  remains supported. Explicit extend-only error separators request the same
-  irreversible cap. Image authorization may then permit recovery boot without
-  claiming that a failed measurement succeeded.
+  A TPM that fails after detection, by a measurement or setup failure here
+  or in any other module, is revoked for the rest of this boot
+  (EDKII_TPM2_REVOKE_PROTOCOL) and then reported absent, as upstream reports
+  a device error: nothing more is submitted to it, and consumers take their
+  TPM-absent path. Boot stops only if the platform cannot revoke it.
 
 Copyright (c) 2015 - 2024, Intel Corporation. All rights reserved.<BR>
 (C) Copyright 2016 Hewlett Packard Enterprise Development LP<BR>
@@ -56,7 +52,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/ReportStatusCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
 #include <Library/SerialPortLib.h>
-#include <Library/Tpm2RevokeLib.h>
+#include <Protocol/Tpm2Revoke.h>
 
 #define PERF_ID_TCG2_DXE  0x3120
 
@@ -97,9 +93,6 @@ typedef struct _TCG_DXE_DATA {
   BOOLEAN                             GetEventLogCalled[TCG_EVENT_LOG_AREA_COUNT_MAX];
   TCG_EVENT_LOG_AREA_STRUCT           FinalEventLogAreaStruct[TCG_EVENT_LOG_AREA_COUNT_MAX];
   EFI_TCG2_FINAL_EVENTS_TABLE         *FinalEventsTable[TCG_EVENT_LOG_AREA_COUNT_MAX];
-  BOOLEAN                             MeasurementFailed;
-  BOOLEAN                             PcrsCapped;
-  BOOLEAN                             Revoked;
 } TCG_DXE_DATA;
 
 TCG_DXE_DATA  mTcgDxeData = {
@@ -183,50 +176,7 @@ Tcg2Status (
 }
 
 /**
-  PCR protection is unproven: revoke the TPM for this boot, or stop. A
-  revoked TPM stays present but is never used again: measurement is latched
-  failed and nothing more is submitted. Do not permit a debugger-released
-  CpuDeadLoop to resume unsafe boot.
-**/
-STATIC
-VOID
-EFIAPI
-Tcg2BootStop (
-  IN CONST CHAR8  *Reason,
-  IN EFI_STATUS   Status
-  )
-{
-  EFI_STATUS  RevokeStatus;
-
-  Tcg2Status (Reason, Status);
-  RevokeStatus = Tpm2RevokeForBoot (Reason, Status);
-  if (!EFI_ERROR (RevokeStatus)) {
-    mTcgDxeData.Revoked           = TRUE;
-    mTcgDxeData.MeasurementFailed = TRUE;
-    Tcg2Status ("TPM revoked for this boot, continuing", Status);
-    return;
-  }
-
-  Tcg2Status ("TPM revocation unavailable, stopping", RevokeStatus);
-  for (;;) {
-    CpuDeadLoop ();
-  }
-}
-
-/** Error separator (01 00 00 00) digests; a cap never uses the hash pipeline. **/
-STATIC CONST struct {
-  TPMI_ALG_HASH    Algorithm;
-  UINT8            Digest[SHA512_DIGEST_SIZE];
-} mErrorSeparatorDigests[] = {
-  { TPM_ALG_SHA1, { 0x3c, 0x58, 0x56, 0x04, 0xe8, 0x7f, 0x85, 0x59, 0x73, 0x73, 0x1f, 0xea, 0x83, 0xe2, 0x1f, 0xab, 0x93, 0x92, 0xd2, 0xfc } },
-  { TPM_ALG_SHA256, { 0x67, 0xab, 0xdd, 0x72, 0x10, 0x24, 0xf0, 0xff, 0x4e, 0x0b, 0x3f, 0x4c, 0x2f, 0xc1, 0x3b, 0xc5, 0xba, 0xd4, 0x2d, 0x0b, 0x78, 0x51, 0xd4, 0x56, 0xd8, 0x8d, 0x20, 0x3d, 0x15, 0xaa, 0xa4, 0x50 } },
-  { TPM_ALG_SHA384, { 0x72, 0x10, 0xaf, 0x19, 0x14, 0x5e, 0xc2, 0xa8, 0xe2, 0x50, 0xa7, 0xfe, 0x8e, 0x9e, 0xee, 0xac, 0x13, 0x01, 0xe5, 0x24, 0xda, 0xab, 0x82, 0x36, 0x6c, 0x36, 0xbe, 0x61, 0x4d, 0xc3, 0x54, 0x02, 0xa2, 0x89, 0x10, 0x1e, 0x48, 0xca, 0xd6, 0x1c, 0x45, 0x33, 0x7f, 0x2f, 0x32, 0xc1, 0x4f, 0xdc } },
-  { TPM_ALG_SHA512, { 0xed, 0xf9, 0x2e, 0x3d, 0x4f, 0x80, 0xfc, 0x47, 0xd9, 0x48, 0xea, 0x2f, 0x17, 0xb9, 0xbf, 0xc7, 0x42, 0xd3, 0x4e, 0x2e, 0x78, 0x5a, 0x7a, 0x49, 0x27, 0xf3, 0xe2, 0x61, 0xe8, 0xbd, 0x9d, 0x40, 0x0b, 0x64, 0x8b, 0xff, 0x21, 0x23, 0xb8, 0x39, 0x6d, 0x24, 0xfb, 0x28, 0xf5, 0x86, 0x99, 0x79, 0xe0, 0x8d, 0x58, 0xb4, 0xb5, 0xd1, 0x56, 0xe6, 0x40, 0x34, 0x4a, 0x2c, 0x0a, 0x54, 0x67, 0x5d } },
-  { TPM_ALG_SM3_256, { 0x85, 0xd3, 0x78, 0x99, 0x3e, 0x63, 0xa3, 0x3e, 0x0c, 0x1a, 0xd6, 0xcf, 0x29, 0xd1, 0xfd, 0x87, 0xb8, 0xae, 0x86, 0xff, 0x4a, 0x60, 0xef, 0x82, 0x81, 0x2e, 0x0a, 0xc7, 0x6a, 0x81, 0x16, 0xf6 } },
-};
-
-/**
-  Read the PCR allocation and reject any active bank that cannot be capped.
+  Read the PCR allocation and reject any active bank that Tcg2 cannot measure.
 
   @param[out] Supported  Known algorithms the TPM implements.
   @param[out] Active     Banks with PCRs 0-7 allocated.
@@ -279,74 +229,58 @@ GetPcrBanks (
 }
 
 /**
-  Poison PCRs 0-7 in every allocated bank, at most once per boot.
-
-  Never hash or log on this path: either could be the original failure. A
-  reentrant or incomplete cap cannot release control to code using secrets.
+  Report the TPM absent, as upstream does after a device error: consumers
+  skip measurement, and nothing more is submitted to it.
 **/
 STATIC
 VOID
-CapPcrs (
-  VOID
+EFIAPI
+Tcg2OnRevoked (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
   )
 {
-  TPML_DIGEST_VALUES  Digests;
-  UINTN               Index;
-  UINT32              Supported;
-  UINT32              Active;
-  UINT32              Covered;
-  UINT32              Mask;
-  EFI_STATUS          Status;
-
-  if (mTcgDxeData.PcrsCapped || mTcgDxeData.Revoked) {
-    return;
-  }
-
-  Status = GetPcrBanks (&Supported, &Active);
-  if (EFI_ERROR (Status)) {
-    Tcg2BootStop ("PCR bank discovery failed, protection unproven", Status);
-    return;
-  }
-
-  ZeroMem (&Digests, sizeof (Digests));
-  Covered = 0;
-  for (Index = 0; Index < ARRAY_SIZE (mErrorSeparatorDigests); Index++) {
-    Mask = GetHashMaskFromAlgo (mErrorSeparatorDigests[Index].Algorithm);
-    if ((Active & Mask) != 0) {
-      Digests.digests[Digests.count].hashAlg = mErrorSeparatorDigests[Index].Algorithm;
-      CopyMem (
-        &Digests.digests[Digests.count].digest,
-        mErrorSeparatorDigests[Index].Digest,
-        GetHashSizeFromAlgo (mErrorSeparatorDigests[Index].Algorithm)
-        );
-      Digests.count++;
-      Covered |= Mask;
-    }
-  }
-
-  if (Covered != Active) {
-    Tcg2BootStop ("PCR error digest unavailable, protection unproven", EFI_UNSUPPORTED);
-    return;
-  }
-
-  for (Index = 0; Index < 8; Index++) {
-    Status = Tpm2PcrExtend ((TPMI_DH_PCR)Index, &Digests);
-    if (EFI_ERROR (Status)) {
-      Tcg2BootStop ("PCR cap failed, protection unproven", Status);
-      return;
-    }
-  }
-
-  mTcgDxeData.PcrsCapped                = TRUE;
-  mTcgDxeData.BsCap.ActivePcrBanks      = Active;
-  mTcgDxeData.BsCap.HashAlgorithmBitmap = Supported & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
-  mTcgDxeData.BsCap.NumberOfPCRBanks    = BitFieldCountOnes32 (mTcgDxeData.BsCap.HashAlgorithmBitmap, 0, 31);
-  Tcg2Status ("PCRs 0-7 capped in all allocated banks, continuing", EFI_SUCCESS);
+  mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
+  mTcgDxeData.BsCap.ActivePcrBanks = 0;
 }
 
 /**
-  Cap PCRs on the first failure and preserve the original status. A detected
-  TPM stays present even when measurement is no longer usable.
+  PCR protection is unproven: revoke the TPM for this boot, or stop. Do not
+  permit a debugger-released CpuDeadLoop to resume unsafe boot.
+**/
+STATIC
+VOID
+Tcg2Revoke (
+  IN CONST CHAR8  *Reason,
+  IN EFI_STATUS   Status
+  )
+{
+  EDKII_TPM2_REVOKE_PROTOCOL  *Revoke;
+  EFI_STATUS                  RevokeStatus;
+
+  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
+    return;
+  }
+
+  Tcg2Status (Reason, Status);
+  RevokeStatus = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
+  if (!EFI_ERROR (RevokeStatus)) {
+    RevokeStatus = Revoke->RevokeForBoot (Reason, Status);
+  }
+
+  if (EFI_ERROR (RevokeStatus)) {
+    Tcg2Status ("TPM revocation unavailable, stopping", RevokeStatus);
+    for (;;) {
+      CpuDeadLoop ();
+    }
+  }
+
+  Tcg2OnRevoked (NULL, NULL);
+  Tcg2Status ("TPM revoked for this boot, reported absent, continuing", Status);
+}
+
+/**
+  Revoke the TPM on a failure and preserve the original status.
 **/
 STATIC
 EFI_STATUS
@@ -354,18 +288,12 @@ MeasurementResult (
   IN EFI_STATUS  Status
   )
 {
-  if (EFI_ERROR (Status) && !mTcgDxeData.MeasurementFailed) {
-    mTcgDxeData.MeasurementFailed = TRUE;
-    CapPcrs ();
-    Tcg2Status (
-      mTcgDxeData.Revoked ? "measurement failed, TPM revoked, continuing" : "measurement failed, PCRs 0-7 capped, continuing",
-      Status
-      );
+  if (EFI_ERROR (Status)) {
+    Tcg2Revoke ("measurement failed", Status);
   }
 
   return Status;
 }
-
 /**
 
   This function dump raw data.
@@ -1454,7 +1382,7 @@ TcgDxeHashLogExtendEvent (
   TPML_DIGEST_VALUES  DigestList;
   TCG_PCR_EVENT2_HDR  NoActionEvent;
 
-  if (!mTcgDxeData.BsCap.TPMPresentFlag || mTcgDxeData.MeasurementFailed) {
+  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
     return EFI_DEVICE_ERROR;
   }
 
@@ -1566,21 +1494,6 @@ Tcg2HashLogExtendEvent (
   NewEventHdr.PCRIndex  = Event->Header.PCRIndex;
   NewEventHdr.EventType = Event->Header.EventType;
   NewEventHdr.EventSize = Event->Size - sizeof (UINT32) - Event->Header.HeaderSize;
-  // An explicit error separator is an idempotent request to cap all banks,
-  // including banks excluded by the platform hash-library configuration.
-  // A revoked TPM was not capped: the caller must not report that it was.
-  if ((Flags == EFI_TCG2_EXTEND_ONLY) && (NewEventHdr.EventType == EV_SEPARATOR) &&
-      (NewEventHdr.PCRIndex < 8) && (DataToHashLen == sizeof (UINT32)) &&
-      (ReadUnaligned32 ((UINT32 *)(UINTN)DataToHash) == 1))
-  {
-    CapPcrs ();
-    return mTcgDxeData.PcrsCapped ? EFI_SUCCESS : EFI_DEVICE_ERROR;
-  }
-
-  if (mTcgDxeData.MeasurementFailed) {
-    return EFI_DEVICE_ERROR;
-  }
-
   if ((Flags & PE_COFF_IMAGE) != 0) {
     Status = MeasurePeImageAndExtend (
                NewEventHdr.PCRIndex,
@@ -1642,7 +1555,7 @@ Tcg2SubmitCommand (
     return EFI_INVALID_PARAMETER;
   }
 
-  if (!mTcgDxeData.BsCap.TPMPresentFlag || mTcgDxeData.Revoked) {
+  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
     return EFI_DEVICE_ERROR;
   }
 
@@ -2917,7 +2830,7 @@ ShutdownTpmOnReset (
 {
   EFI_STATUS  Status;
 
-  if (mTcgDxeData.Revoked) {
+  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
     return;
   }
 
@@ -3186,6 +3099,19 @@ DriverEntry (
     }
   }
 
+  // Another module that revokes the TPM reports it through this group.
+  Status = gBS->CreateEventEx (
+                  EVT_NOTIFY_SIGNAL,
+                  TPL_NOTIFY,
+                  Tcg2OnRevoked,
+                  NULL,
+                  &gEdkiiTpm2RevokedEventGroupGuid,
+                  &Event
+                  );
+  if (EFI_ERROR (Status)) {
+    goto Degraded;
+  }
+
   //
   // Install Tcg2Protocol
   //
@@ -3198,25 +3124,10 @@ DriverEntry (
 
   return Status;
 
-  // Only a cap that is neither proven nor revoked may stop this driver;
-  // setup failure is recoverable.
+  // Only a refused revocation may stop this driver. Keep the image and any
+  // already-registered callbacks resident, and publish the TPM as absent.
 Degraded:
-  MeasurementResult (Status);
-  mTcgDxeData.BsCap.SupportedEventLogs = 0;
-  Tcg2Status (
-    mTcgDxeData.Revoked ? "setup failed, TPM revoked for this boot, degraded service, continuing" :
-    "setup failed, PCRs 0-7 capped, capped-degraded service, continuing",
-    Status
-    );
-  // Keep the image and any already-registered callbacks resident.
-  Status = InstallTcg2 ();
-  if (EFI_ERROR (Status)) {
-    Tcg2Status (
-      mTcgDxeData.Revoked ? "degraded protocol unavailable, TPM revoked for this boot, continuing" :
-      "capped-degraded protocol unavailable, PCRs 0-7 capped, continuing",
-      Status
-      );
-  }
-
+  Tcg2Revoke ("setup failed", Status);
+  InstallTcg2 ();
   return EFI_SUCCESS;
 }

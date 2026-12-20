@@ -20,7 +20,6 @@
   # It should be controlled by TPM2_ENABLE and CC_MEASUREMENT_ENABLE.
   #
   TpmMeasurementLib|SecurityPkg/Library/DxeTpmMeasurementLib/DxeTpmMeasurementLib.inf
-  Tpm2RevokeLib|SecurityPkg/Library/Tpm2RevokeLibNull/Tpm2RevokeLibNull.inf
 !else
   TpmMeasurementLib|MdeModulePkg/Library/TpmMeasurementLibNull/TpmMeasurementLibNull.inf
 !endif

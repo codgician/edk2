@@ -258,8 +258,9 @@ LoadRecoveryImages (
     if (Scenario == 1) {
       AllowInit = TRUE;
       gEfiTpmDeviceInstanceTpm20DtpmGuid.Data1 = 1;
+      FailPage = 1;
       assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
-      assert_int_equal (CapCalls, 8);
+      assert_int_equal (RevokeCalls, 1);
     } else if (Scenario == 2) {
       AllowInit = TRUE;
       RequestStatus = EFI_NOT_FOUND;
@@ -287,12 +288,13 @@ LoadRecoveryImages (
       CoreUnloadAndCloseImage (Image, FALSE);
       free (Destination);
     }
-    assert_int_equal (CapCalls, Scenario == 2 ? 0 : 8);
+    assert_int_equal (RevokeCalls, Scenario == 2 ? 0 : 1);
+    assert_true (Scenario == 2 || !mTcgDxeData.BsCap.TPMPresentFlag);
     assert_int_equal (LoadedImages, 2);
     assert_int_equal (ProtectedImages, 2);
     assert_int_equal (DebugImages, 2);
-    printf ("LoadImage scenario=%lu: loader and kernel loaded, caps=%lu, TPM-present=%u\n",
-            (unsigned long)Scenario, (unsigned long)CapCalls, mTcgDxeData.BsCap.TPMPresentFlag);
+    printf ("LoadImage scenario=%lu: loader and kernel loaded, revocations=%lu, TPM-present=%u\n",
+            (unsigned long)Scenario, (unsigned long)RevokeCalls, mTcgDxeData.BsCap.TPMPresentFlag);
     if (Scenario == 0) {
       Destination = aligned_alloc (EFI_PAGE_SIZE, 6 * EFI_PAGE_SIZE);
       assert_non_null (Destination);

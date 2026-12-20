@@ -47,7 +47,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/GptLib.h>
 #include <Library/PrintLib.h>
 #include <Library/SerialPortLib.h>
-#include <Library/Tpm2RevokeLib.h>
+#include <Protocol/Tpm2Revoke.h>
 #include <Library/UefiLib.h>
 #include <Protocol/CcMeasurement.h>
 
@@ -90,14 +90,10 @@ Tcg2ImageRecoveryStatus (
 }
 
 /**
-  Permit a measured-boot failure only after the TCG2 all-bank cap is confirmed.
-
-  Tcg2Dxe confirms an all-bank cap even after measurement failure is latched,
-  and never for a TPM it revoked instead.
-  Request every PCR for compatibility with other TCG2 implementations. This
-  path is independent of the failed measurement and needs no pool allocation.
-  An unconfirmed cap revokes the TPM for this boot, or stops if the platform
-  cannot revoke it (Tpm2RevokeLib).
+  Permit an image whose measurement failed only once the TPM is revoked for
+  this boot; Tcg2Dxe then reports it absent, so later images load unmeasured.
+  A failure inside Tcg2Dxe has already revoked it. Stop if the platform
+  cannot revoke it (no EDKII_TPM2_REVOKE_PROTOCOL).
 **/
 STATIC
 EFI_STATUS
@@ -106,11 +102,9 @@ Tcg2RecoverImageMeasurement (
   IN EFI_STATUS              MeasurementStatus
   )
 {
-  EFI_STATUS      Status;
-  UINT32          ErrorSeparator;
-  UINT8           EventBuffer[OFFSET_OF (EFI_TCG2_EVENT, Event) + sizeof (UINT32)];
-  EFI_TCG2_EVENT  *Event;
-  UINT32          PcrIndex;
+  EFI_STATUS                        Status;
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
+  EDKII_TPM2_REVOKE_PROTOCOL        *Revoke;
 
   if (!EFI_ERROR (MeasurementStatus) || (Protocols->Tcg2Protocol == NULL) ||
       (Protocols->CcProtocol != NULL))
@@ -118,30 +112,15 @@ Tcg2RecoverImageMeasurement (
     return MeasurementStatus;
   }
 
-  ErrorSeparator = 1;
-  ZeroMem (EventBuffer, sizeof (EventBuffer));
-  Event                       = (EFI_TCG2_EVENT *)EventBuffer;
-  Event->Size                 = sizeof (EventBuffer);
-  Event->Header.HeaderSize    = sizeof (Event->Header);
-  Event->Header.HeaderVersion = EFI_TCG2_EVENT_HEADER_VERSION;
-  Event->Header.EventType     = EV_SEPARATOR;
-  CopyMem (Event->Event, &ErrorSeparator, sizeof (ErrorSeparator));
-  for (PcrIndex = 0; PcrIndex < 8; PcrIndex++) {
-    Event->Header.PCRIndex = PcrIndex;
-    Status = Protocols->Tcg2Protocol->HashLogExtendEvent (
-                                        Protocols->Tcg2Protocol,
-                                        EFI_TCG2_EXTEND_ONLY,
-                                        (EFI_PHYSICAL_ADDRESS)(UINTN)&ErrorSeparator,
-                                        sizeof (ErrorSeparator),
-                                        Event
-                                        );
-    if (EFI_ERROR (Status)) {
-      Tcg2ImageRecoveryStatus ("PCR cap unproven", Status);
-      if (!EFI_ERROR (Tpm2RevokeForBoot ("image measurement PCR cap unproven", Status))) {
-        Tcg2ImageRecoveryStatus ("measurement failed, TPM revoked for this boot, continuing", MeasurementStatus);
-        return EFI_SUCCESS;
-      }
+  Capability.Size = (UINT8)sizeof (Capability);
+  Status          = Protocols->Tcg2Protocol->GetCapability (Protocols->Tcg2Protocol, &Capability);
+  if (EFI_ERROR (Status) || Capability.TPMPresentFlag) {
+    Status = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
+    if (!EFI_ERROR (Status)) {
+      Status = Revoke->RevokeForBoot ("image measurement failed", MeasurementStatus);
+    }
 
+    if (EFI_ERROR (Status)) {
       Tcg2ImageRecoveryStatus ("TPM revocation unavailable, stopping", Status);
       for (;;) {
         CpuDeadLoop ();
@@ -149,7 +128,7 @@ Tcg2RecoverImageMeasurement (
     }
   }
 
-  Tcg2ImageRecoveryStatus ("measurement failed, PCRs 0-7 capped, continuing", MeasurementStatus);
+  Tcg2ImageRecoveryStatus ("measurement failed, TPM revoked for this boot, continuing", MeasurementStatus);
   return EFI_SUCCESS;
 }
 

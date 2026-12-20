@@ -13,8 +13,7 @@ EFI_BOOT_SERVICES *                gBS;
 static EFI_BOOT_SERVICES           BootServices;
 static EFI_STATUS                  InjectStatus;
 static UINT32                      ActualBanks;
-static UINTN                       HashCalls, CapCalls;
-static INTN                        FailCap;
+static UINTN                       HashCalls;
 static jmp_buf                     Stop;
 static BOOLEAN                     ExpectStop;
 static UINT8                       Log[4096], FinalLog[4096];
@@ -23,18 +22,21 @@ static BOOLEAN                     AllowInit;
 static EFI_STATUS                  RequestStatus, CapabilityStatus;
 static UINTN                       BadSelection;
 static UINTN                       PageCalls;
-static UINTN                       FailPage, FailEvent, EventCalls, InstallCalls;
+static UINTN                       FailPage, FailEvent, EventCalls;
 static BOOLEAN                     ProtocolPublished, FailPublish, PeiError;
 static EFI_STATUS                  TableStatus;
 static EFI_STATUS                  ManufactureStatus, MaxSizeStatus;
 static CHAR8                       ConsoleOutput[4096];
-static UINTN                       RawFailures;
 static EFI_EVENT_NOTIFY            InitNotify[8];
 static UINT8                       InitLog[4096], InitFinalLog[4096];
 static CHAR8                       SerialOutput[4096];
 static UINTN                       SerialLength;
 static EFI_STATUS                  RevokeStatus;
 static UINTN                       RevokeCalls, PcrQueries;
+static BOOLEAN                     RevokeMissing;
+// Tcg2Dxe's listener in the revoked event group, as DriverEntry registers it.
+static EFI_EVENT_NOTIFY            RevokedNotify;
+EFI_GUID gEdkiiTpm2RevokeProtocolGuid, gEdkiiTpm2RevokedEventGroupGuid;
 EFI_SYSTEM_TABLE                   *gST;
 EFI_GUID gEfiPcAnsiGuid, gEfiVT100Guid, gEfiVT100PlusGuid, gEfiVTUTF8Guid;
 EFI_GUID gEfiUartDevicePathGuid, gEfiSasDevicePathGuid, gEfiDebugPortProtocolGuid;
@@ -77,8 +79,7 @@ InstallProtocols (
   )
 {
   assert (AllowInit);
-  ++InstallCalls;
-  if (FailPublish || (InstallCalls == 1 && FailEvent == 6)) {
+  if (FailPublish) {
     return EFI_OUT_OF_RESOURCES;
   }
   ProtocolPublished = TRUE;
@@ -104,6 +105,9 @@ CreateInitEvent (
 {
   assert (AllowInit);
   assert (EventCalls < ARRAY_SIZE (InitNotify));
+  if (Notify == Tcg2OnRevoked) {
+    RevokedNotify = Notify;
+  }
   InitNotify[EventCalls++] = Notify;
   if (EventCalls == FailEvent) {
     return EFI_OUT_OF_RESOURCES;
@@ -162,15 +166,52 @@ CpuDeadLoop (
   assert (ExpectStop);
   longjmp (Stop, 1);
 }
-EFI_STATUS EFIAPI
-Tpm2RevokeForBoot (
+// The platform revokes and, on success, signals the revoked event group.
+static EFI_STATUS EFIAPI
+RevokeForBoot (
   CONST CHAR8 *Reason,
   EFI_STATUS Status
   )
 {
   assert (Reason != NULL && EFI_ERROR (Status));
   ++RevokeCalls;
+  if (!EFI_ERROR (RevokeStatus) && (RevokedNotify != NULL)) {
+    RevokedNotify (NULL, NULL);
+  }
   return RevokeStatus;
+}
+static EDKII_TPM2_REVOKE_PROTOCOL RevokeProtocol = { RevokeForBoot };
+static EFI_STATUS EFIAPI
+LocateRevoke (
+  EFI_GUID *Guid,
+  VOID *Registration,
+  VOID **Interface
+  )
+{
+  assert (Guid == &gEdkiiTpm2RevokeProtocolGuid);
+  if (RevokeMissing) {
+    return EFI_NOT_FOUND;
+  }
+  *Interface = &RevokeProtocol;
+  return EFI_SUCCESS;
+}
+static VOID
+AssertAbsent (
+  VOID
+  )
+{
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY Cap = { .Size = sizeof (Cap) };
+  UINT32                           Banks = MAX_UINT32;
+  EFI_PHYSICAL_ADDRESS             Location = 1, Last = 1;
+  BOOLEAN                          Truncated = TRUE;
+
+  assert (Tcg2GetCapability (&mTcg2Protocol, &Cap) == EFI_SUCCESS);
+  assert (!Cap.TPMPresentFlag);
+  assert (Tcg2GetActivePCRBanks (&mTcg2Protocol, &Banks) == EFI_SUCCESS);
+  assert (Banks == 0);
+  if (Tcg2GetEventLog (&mTcg2Protocol, EFI_TCG2_EVENT_LOG_FORMAT_TCG_2, &Location, &Last, &Truncated) == EFI_SUCCESS) {
+    assert (Location == 0 && Last == 0 && !Truncated);
+  }
 }
 EFI_STATUS EFIAPI
 Tpm2GetCapabilityPcrs (
@@ -179,10 +220,6 @@ Tpm2GetCapabilityPcrs (
 {
   static const TPMI_ALG_HASH Algs[] = { TPM_ALG_SHA1, TPM_ALG_SHA256, TPM_ALG_SHA384, TPM_ALG_SHA512, TPM_ALG_SM3_256 };
   ++PcrQueries;
-  if (RawFailures != 0) {
-    --RawFailures;
-    return EFI_DEVICE_ERROR;
-  }
   if (EFI_ERROR (CapabilityStatus)){
     return CapabilityStatus;
   }
@@ -202,43 +239,6 @@ Tpm2GetCapabilityPcrs (
     Pcrs->pcrSelections[0].pcrSelect[0] = 0x7f;
   }
   return EFI_SUCCESS;
-}
-EFI_STATUS EFIAPI
-Tpm2PcrExtend (
-  TPMI_DH_PCR Pcr,
-  TPML_DIGEST_VALUES *Digests
-  )
-{
-  UINT32 Seen = 0;
-  static const UINT8 Sha256[] = {
-    0x67, 0xab, 0xdd, 0x72, 0x10, 0x24, 0xf0, 0xff,
-    0x4e, 0x0b, 0x3f, 0x4c, 0x2f, 0xc1, 0x3b, 0xc5,
-    0xba, 0xd4, 0x2d, 0x0b, 0x78, 0x51, 0xd4, 0x56,
-    0xd8, 0x8d, 0x20, 0x3d, 0x15, 0xaa, 0xa4, 0x50
-  };
-  static const UINT8 Sha384[] = {
-    0x72, 0x10, 0xaf, 0x19, 0x14, 0x5e, 0xc2, 0xa8,
-    0xe2, 0x50, 0xa7, 0xfe, 0x8e, 0x9e, 0xee, 0xac,
-    0x13, 0x01, 0xe5, 0x24, 0xda, 0xab, 0x82, 0x36,
-    0x6c, 0x36, 0xbe, 0x61, 0x4d, 0xc3, 0x54, 0x02,
-    0xa2, 0x89, 0x10, 0x1e, 0x48, 0xca, 0xd6, 0x1c,
-    0x45, 0x33, 0x7f, 0x2f, 0x32, 0xc1, 0x4f, 0xdc
-  };
-  assert (Pcr == CapCalls);
-  assert (Digests->count > 0 && Digests->count <= HASH_COUNT);
-  for (UINTN I = 0; I < Digests->count; ++I) {
-    UINT32 Bit = GetHashMaskFromAlgo (Digests->digests[I].hashAlg);
-    assert (Bit != 0 && (Seen & Bit) == 0);
-    if (Digests->digests[I].hashAlg == TPM_ALG_SHA256) {
-      assert (CompareMem (&Digests->digests[I].digest, Sha256, sizeof (Sha256)) == 0);
-    } else if (Digests->digests[I].hashAlg == TPM_ALG_SHA384) {
-      assert (CompareMem (&Digests->digests[I].digest, Sha384, sizeof (Sha384)) == 0);
-    }
-    Seen |= Bit;
-  }
-  assert (Seen == ActualBanks);
-  ++CapCalls;
-  return FailCap == (INTN)CapCalls ? EFI_DEVICE_ERROR : EFI_SUCCESS;
 }
 EFI_STATUS EFIAPI
 HashAndExtend (
@@ -323,8 +323,7 @@ ResetFixture (
   mTcgDxeData.FinalEventLogAreaStruct[1].Laml = sizeof(FinalLog);
   ActualBanks                                 = EFI_TCG2_BOOT_HASH_ALG_SHA256 | EFI_TCG2_BOOT_HASH_ALG_SHA384;
   InjectStatus                                = EFI_SUCCESS;
-  HashCalls                                   = CapCalls = 0;
-  FailCap                                     = -1;
+  HashCalls                                   = 0;
   ExpectStop                                  = FALSE;
   AllowInit                                   = FALSE;
   RequestStatus                               = CapabilityStatus = EFI_SUCCESS;
@@ -332,16 +331,17 @@ ResetFixture (
   PageCalls                                   = 0;
   ZeroMem (&BootServices, sizeof (BootServices));
   ZeroMem (InitNotify, sizeof (InitNotify));
-  FailPage = 1;
-  FailEvent = EventCalls = InstallCalls = 0;
+  FailPage = 0;
+  FailEvent = EventCalls = 0;
   ProtocolPublished = FailPublish = PeiError = FALSE;
   TableStatus = EFI_SUCCESS;
   ManufactureStatus = MaxSizeStatus = EFI_SUCCESS;
   ConsoleOutput[0] = 0;
   mTcg2ConsoleClosed = FALSE;
-  RawFailures = 0;
-  // The NULL Tpm2RevokeLib: upstream platforms keep the stop.
-  RevokeStatus = EFI_UNSUPPORTED;
+  // Sky1: the fTPM can always be revoked.
+  RevokeStatus = EFI_SUCCESS;
+  RevokeMissing = FALSE;
+  RevokedNotify = Tcg2OnRevoked;
   RevokeCalls = PcrQueries = 0;
   SerialLength = 0;
   SerialOutput[0] = 0;
@@ -349,6 +349,7 @@ ResetFixture (
   BootServices.InstallMultipleProtocolInterfaces = InstallProtocols;
   BootServices.InstallConfigurationTable = InstallTable;
   BootServices.CreateEventEx = CreateEventEx;
+  BootServices.LocateProtocol = LocateRevoke;
   BootServices.AllocatePages                  = AllocatePagesFail;
   BootServices.RaiseTPL                       = Raise;
   BootServices.RestoreTPL                     = Restore;

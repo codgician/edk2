@@ -61,7 +61,6 @@
   GptLib
   PrintLib
   SerialPortLib
-  Tpm2RevokeLib
   UefiLib
 
 [Guids]
@@ -73,3 +72,4 @@
   gEfiFirmwareVolumeBlockProtocolGuid   ## SOMETIMES_CONSUMES
   gEfiBlockIoProtocolGuid               ## SOMETIMES_CONSUMES
   gEfiDiskIoProtocolGuid                ## SOMETIMES_CONSUMES
+  gEdkiiTpm2RevokeProtocolGuid          ## SOMETIMES_CONSUMES

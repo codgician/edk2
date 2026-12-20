@@ -20,8 +20,9 @@ LLVMFuzzerTestOneInput (
   CopyMem (&Event.Header, Data, MIN (Size, sizeof(Event.Header)));
   Event.Size = sizeof(Event);
   Status     = Tcg2HashLogExtendEvent (&This, 0, (UINTN)Event.Payload, sizeof(Event.Payload), (EFI_TCG2_EVENT *)&Event);
-  assert (CapCalls == 0 || CapCalls == 8);
-  assert (mTcgDxeData.BsCap.TPMPresentFlag);
+  // A fault revokes once and reports the TPM absent; a success keeps it.
+  assert (RevokeCalls == (mTcgDxeData.BsCap.TPMPresentFlag ? 0 : 1));
+  assert (EFI_ERROR (Status) || mTcgDxeData.BsCap.TPMPresentFlag);
   if (Event.Header.HeaderSize != sizeof(Event.Header) ||
       Event.Header.HeaderVersion != EFI_TCG2_EVENT_HEADER_VERSION) {
     assert (Status == EFI_INVALID_PARAMETER);

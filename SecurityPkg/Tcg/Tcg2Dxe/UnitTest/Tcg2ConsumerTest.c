@@ -138,6 +138,10 @@ LocateMeasureProtocol (
   )
 {
   assert_null (Registration);
+  if (Guid == &gEdkiiTpm2RevokeProtocolGuid) {
+    return LocateRevoke (Guid, Registration, Interface);
+  }
+
   if (Guid == &gEfiTcg2ProtocolGuid) {
     *Interface = (AllowInit && !ProtocolPublished) ? NULL : &mTcg2Protocol;
     return (*Interface == NULL) ? EFI_NOT_FOUND : EFI_SUCCESS;
@@ -343,6 +347,20 @@ Authorize (
            FALSE
            );
 }
+/** Later images load unmeasured and without another revocation. **/
+STATIC VOID
+AssertLaterImagesUnmeasured (
+  VOID
+  )
+{
+  UINTN Hashes = HashCalls;
+
+  AssertAbsent ();
+  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
+  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  assert_int_equal (HashCalls, Hashes);
+  assert_int_equal (RevokeCalls, 1);
+}
 
 STATIC VOID
 FirstFailureAllowsLoaderAndKernel (
@@ -352,12 +370,11 @@ FirstFailureAllowsLoaderAndKernel (
   ResetConsumer ();
   InjectStatus = EFI_DEVICE_ERROR;
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
   assert_int_equal (HashCalls, 1);
-  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
-  assert_int_equal (HashCalls, 1);
-  assert_int_equal (VerificationCalls, 2);
+  assert_int_equal (RevokeCalls, 1);
+  assert_non_null (strstr (SerialOutput, "TPM ImageMeasure: measurement failed, TPM revoked for this boot, continuing"));
+  AssertLaterImagesUnmeasured ();
+  assert_int_equal (VerificationCalls, 3);
 }
 
 STATIC VOID
@@ -374,7 +391,7 @@ DirectErrorsRemainHonest (
                     EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION, &ImagePath.File.Header), EFI_OUT_OF_RESOURCES);
   assert_int_equal (Tcg2MeasurePeImage (&Protocols, (UINTN)Kernel.Bytes, sizeof (Kernel.Bytes), 0,
                     EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION, &ImagePath.File.Header), EFI_DEVICE_ERROR);
-  assert_int_equal (CapCalls, 8);
+  assert_int_equal (RevokeCalls, 1);
 }
 
 STATIC VOID
@@ -398,46 +415,62 @@ LogFullErrorRemainsHonest (
                     EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION, &ImagePath.File.Header), EFI_VOLUME_FULL);
 }
 
-STATIC VOID
-PreparationFailureCapsBeforePermission (
-  VOID **State
+/** A TCG2 service that fails a measurement but still reports the TPM present. **/
+STATIC EFI_STATUS EFIAPI
+FailWithoutRevoking (
+  EFI_TCG2_PROTOCOL *This,
+  UINT64 Flags,
+  EFI_PHYSICAL_ADDRESS Address,
+  UINT64 Size,
+  EFI_TCG2_EVENT *Event
   )
 {
-  ResetConsumer ();
-  FailEventAllocation = TRUE;
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
-  assert_int_equal (HashCalls, 0);
-  InjectStatus = EFI_DEVICE_ERROR;
-  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
+  return EFI_DEVICE_ERROR;
 }
 
-STATIC VOID
-DevicePathFailureCapsBeforePermission (
-  VOID **State
-  )
-{
-  ResetConsumer ();
-  FailPathAllocation = TRUE;
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
-  assert_int_equal (HashCalls, 0);
-}
+typedef enum {
+  EventAllocation, PathAllocation, GptRead, FvLookup, FvAddress, ForeignTcg2, PreparationFaults
+} PREPARATION_FAULT;
 
 STATIC VOID
-GptFailureCapsBeforePermission (
+InjectPreparationFault (
+  PREPARATION_FAULT Fault
+  )
+{
+  switch (Fault) {
+    case EventAllocation: FailEventAllocation = TRUE; break;
+    case PathAllocation: FailPathAllocation = TRUE; break;
+    case GptRead: GptDevice = TRUE; break;
+    case FvLookup: FvFailure = 1; mTcg2MeasuredHobData = &MeasuredFv; break;
+    case FvAddress: FvFailure = 2; mTcg2MeasuredHobData = &MeasuredFv; break;
+    default: mTcg2Protocol.HashLogExtendEvent = FailWithoutRevoking; break;
+  }
+}
+
+// A failure that Tcg2Dxe did not see is revoked by image authorization,
+// which the platform reports to Tcg2Dxe: later images load unmeasured.
+STATIC VOID
+PreparationFailuresRevoke (
   VOID **State
   )
 {
-  ResetConsumer ();
-  GptDevice = TRUE;
-  InjectStatus = EFI_DEVICE_ERROR;
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_true (DiskReads > 0);
-  assert_int_equal (CapCalls, 8);
-  assert_int_equal (HashCalls, 0);
-  assert_false (mTcg2MeasureGptTableFlag);
+  EFI_TCG2_HASH_LOG_EXTEND_EVENT Original = mTcg2Protocol.HashLogExtendEvent;
+
+  for (PREPARATION_FAULT Fault = 0; Fault < PreparationFaults; ++Fault) {
+    ResetConsumer ();
+    InjectPreparationFault (Fault);
+    assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+    mTcg2Protocol.HashLogExtendEvent = Original;
+    FvFailure = 0;
+    GptDevice = FALSE;
+    assert_int_equal (RevokeCalls, 1);
+    assert_int_equal (HashCalls, 0);
+    AssertLaterImagesUnmeasured ();
+    if (Fault == GptRead) {
+      assert_true (DiskReads > 0);
+      assert_false (mTcg2MeasureGptTableFlag);
+    }
+  }
 }
 
 STATIC VOID
@@ -447,17 +480,17 @@ LogInitializationFailureAllowsImages (
 {
   ResetConsumer ();
   AllowInit = TRUE;
+  FailPage = 1;
   gEfiTpmDeviceInstanceTpm20DtpmGuid.Data1 = 1;
   assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
+  AllowInit = FALSE;
+  assert_int_equal (RevokeCalls, 1);
+  AssertLaterImagesUnmeasured ();
   assert_int_equal (HashCalls, 0);
-  assert_int_equal (CapCalls, 8);
 }
 
 STATIC VOID
-AbsentTpmAllowsImagesWithoutCap (
+AbsentTpmAllowsImagesWithoutRevocation (
   VOID **State
   )
 {
@@ -465,108 +498,32 @@ AbsentTpmAllowsImagesWithoutCap (
   mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 0);
+  assert_int_equal (RevokeCalls, 0);
   assert_int_equal (HashCalls, 0);
 }
 
+// Without a revocable TPM, a failed measurement never authorizes an image.
 STATIC VOID
-CapFailureStopsImageAuthorization (
+RefusedRevocationStopsAuthorization (
   VOID **State
   )
 {
-  ResetConsumer ();
-  FailEventAllocation = TRUE;
-  FailCap = 3;
-  ExpectStop = TRUE;
-  if (setjmp (Stop) == 0) {
-    Authorize (Loader.Bytes);
-    fail_msg ("Image authorization returned without a proven PCR cap");
+  // Tcg2Dxe stops on its own failures; see Tcg2FailureTest.
+  for (UINTN Row = 0; Row < 2; ++Row) {
+    ResetConsumer ();
+    RevokeMissing       = Row == 0;
+    RevokeStatus        = EFI_UNSUPPORTED;
+    FailEventAllocation = TRUE;
+
+    ExpectStop = TRUE;
+    if (setjmp (Stop) == 0) {
+      Authorize (Loader.Bytes);
+      fail_msg ("Image authorization returned without a revoked TPM");
+    }
+
+    assert_int_equal (RevokeCalls, RevokeMissing ? 0 : 1);
+    assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
   }
-
-  assert_int_equal (CapCalls, 3);
-  assert_int_equal (RevokeCalls, 1);
-}
-
-STATIC VOID
-CapFailureRevokesAndAuthorizes (
-  VOID **State
-  )
-{
-  ResetConsumer ();
-  FailEventAllocation = TRUE;
-  FailCap = 3;
-  RevokeStatus = EFI_SUCCESS;
-  // Tcg2Dxe revokes inside the cap and refuses to confirm it; image
-  // authorization then revokes (idempotently) and continues.
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (RevokeCalls, 2);
-  assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
-  assert_int_equal (RevokeCalls, 3);
-  assert_int_equal (CapCalls, 3);
-  assert_int_equal (HashCalls, 0);
-  assert_non_null (strstr (SerialOutput, "TPM ImageMeasure: measurement failed, TPM revoked for this boot, continuing"));
-  assert_null (strstr (SerialOutput, "PCRs 0-7 capped"));
-  // Revocation never bypasses image verification.
-  VerificationStatus = EFI_SECURITY_VIOLATION;
-  assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
-  assert_int_equal (CapCalls, 3);
-}
-
-STATIC EFI_STATUS EFIAPI
-RejectCapRequest (
-  EFI_TCG2_PROTOCOL *This,
-  UINT64 Flags,
-  EFI_PHYSICAL_ADDRESS Address,
-  UINT64 Size,
-  EFI_TCG2_EVENT *Event
-  )
-{
-  assert_int_equal (Flags, EFI_TCG2_EXTEND_ONLY);
-  assert_int_equal (Event->Header.EventType, EV_SEPARATOR);
-  assert_int_equal (ReadUnaligned32 ((UINT32 *)(UINTN)Address), 1);
-  assert_int_equal (Size, sizeof (UINT32));
-  return EFI_UNSUPPORTED;
-}
-
-STATIC VOID
-UnprovenProtocolCapStopsAuthorization (
-  VOID **State
-  )
-{
-  EFI_TCG2_HASH_LOG_EXTEND_EVENT Original;
-
-  ResetConsumer ();
-  Original = mTcg2Protocol.HashLogExtendEvent;
-  mTcg2Protocol.HashLogExtendEvent = RejectCapRequest;
-  FailEventAllocation = TRUE;
-  ExpectStop = TRUE;
-  if (setjmp (Stop) == 0) {
-    Authorize (Loader.Bytes);
-    mTcg2Protocol.HashLogExtendEvent = Original;
-    fail_msg ("Unconfirmed separator request authorized an image");
-  }
-
-  mTcg2Protocol.HashLogExtendEvent = Original;
-  assert_int_equal (CapCalls, 0);
-  assert_int_equal (RevokeCalls, 1);
-}
-
-STATIC VOID
-UnprovenProtocolCapRevokes (
-  VOID **State
-  )
-{
-  EFI_TCG2_HASH_LOG_EXTEND_EVENT Original;
-
-  ResetConsumer ();
-  Original = mTcg2Protocol.HashLogExtendEvent;
-  mTcg2Protocol.HashLogExtendEvent = RejectCapRequest;
-  FailEventAllocation = TRUE;
-  RevokeStatus = EFI_SUCCESS;
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  mTcg2Protocol.HashLogExtendEvent = Original;
-  assert_int_equal (CapCalls, 0);
-  assert_int_equal (RevokeCalls, 1);
 }
 
 STATIC VOID
@@ -577,29 +534,26 @@ SignatureErrorStillDenies (
   ResetConsumer ();
   InjectStatus = EFI_DEVICE_ERROR;
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-  assert_int_equal (CapCalls, 8);
-  // A proven cap is reported as one, without revocation.
-  assert_non_null (strstr (SerialOutput, "TPM ImageMeasure: measurement failed, PCRs 0-7 capped, continuing"));
-  assert_int_equal (RevokeCalls, 0);
   VerificationStatus = EFI_SECURITY_VIOLATION;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
   VerificationStatus = EFI_ACCESS_DENIED;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_ACCESS_DENIED);
   assert_int_equal (VerificationCalls, 3);
-  assert_int_equal (CapCalls, 8);
+  assert_int_equal (RevokeCalls, 1);
 }
 
+// A malformed image is not a measurement failure: it cannot buy its load
+// with a revocation.
 STATIC VOID
-MalformedImageStillDeniedAfterCap (
+MalformedImageDeniedWithoutRevocation (
   VOID **State
   )
 {
   ResetConsumer ();
-  InjectStatus = EFI_DEVICE_ERROR;
-  assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   ZeroMem (Kernel.Bytes, sizeof (Kernel.Bytes));
   assert_true (EFI_ERROR (Authorize (Kernel.Bytes)));
-  assert_int_equal (CapCalls, 8);
+  assert_int_equal (RevokeCalls, 0);
+  assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
 }
 
 STATIC VOID
@@ -612,26 +566,10 @@ CcFailurePolicyUnchanged (
   InjectStatus = EFI_DEVICE_ERROR;
   assert_int_equal (Authorize (Loader.Bytes), EFI_DEVICE_ERROR);
   assert_int_equal (CcCalls, 1);
-  assert_int_equal (CapCalls, 0);
   InjectStatus = EFI_VOLUME_FULL;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
   assert_int_equal (CcCalls, 2);
-  assert_int_equal (CapCalls, 0);
-}
-
-STATIC VOID
-FvFailureCapsBeforePermission (
-  VOID **State
-  )
-{
-  for (UINTN Failure = 1; Failure <= 2; ++Failure) {
-    ResetConsumer ();
-    FvFailure = Failure;
-    mTcg2MeasuredHobData = &MeasuredFv;
-    assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
-    assert_int_equal (CapCalls, 8);
-    assert_int_equal (HashCalls, 0);
-  }
+  assert_int_equal (RevokeCalls, 0);
 }
 
 int
@@ -643,19 +581,13 @@ main (
     cmocka_unit_test (FirstFailureAllowsLoaderAndKernel),
     cmocka_unit_test (DirectErrorsRemainHonest),
     cmocka_unit_test (LogFullErrorRemainsHonest),
-    cmocka_unit_test (PreparationFailureCapsBeforePermission),
-    cmocka_unit_test (DevicePathFailureCapsBeforePermission),
-    cmocka_unit_test (GptFailureCapsBeforePermission),
+    cmocka_unit_test (PreparationFailuresRevoke),
     cmocka_unit_test (LogInitializationFailureAllowsImages),
-    cmocka_unit_test (AbsentTpmAllowsImagesWithoutCap),
-    cmocka_unit_test (CapFailureStopsImageAuthorization),
-    cmocka_unit_test (CapFailureRevokesAndAuthorizes),
-    cmocka_unit_test (UnprovenProtocolCapStopsAuthorization),
-    cmocka_unit_test (UnprovenProtocolCapRevokes),
+    cmocka_unit_test (AbsentTpmAllowsImagesWithoutRevocation),
+    cmocka_unit_test (RefusedRevocationStopsAuthorization),
     cmocka_unit_test (SignatureErrorStillDenies),
-    cmocka_unit_test (MalformedImageStillDeniedAfterCap),
-    cmocka_unit_test (CcFailurePolicyUnchanged),
-    cmocka_unit_test (FvFailureCapsBeforePermission)
+    cmocka_unit_test (MalformedImageDeniedWithoutRevocation),
+    cmocka_unit_test (CcFailurePolicyUnchanged)
   };
   return cmocka_run_group_tests (Tests, NULL, NULL);
 }
