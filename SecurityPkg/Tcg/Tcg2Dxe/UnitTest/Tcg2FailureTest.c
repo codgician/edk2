@@ -155,7 +155,7 @@ RevokedCapFailures (
     assert_int_equal (Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
     assert_int_equal (Measure (PE_COFF_IMAGE, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
     for (UINTN Pcr = 0; Pcr < 8; ++Pcr) {
-      // A cap request gets nothing more from the TPM.
+      // A cap request gets nothing more from the TPM, and no claimed cap.
       struct {
         UINT32 Size;
         EFI_TCG2_EVENT_HEADER Header;
@@ -164,7 +164,7 @@ RevokedCapFailures (
         sizeof (Separator), { sizeof (EFI_TCG2_EVENT_HEADER), EFI_TCG2_EVENT_HEADER_VERSION, Pcr, EV_SEPARATOR }, 1
       };
       assert_int_equal (Tcg2HashLogExtendEvent (&mTcg2Protocol, EFI_TCG2_EXTEND_ONLY, (UINTN)&Separator.Data, 4,
-                                                (EFI_TCG2_EVENT *)&Separator), EFI_SUCCESS);
+                                                (EFI_TCG2_EVENT *)&Separator), EFI_DEVICE_ERROR);
     }
     // The Tpm2SubmitCommand and Tpm2Shutdown stubs abort if reached.
     assert_int_equal (Tcg2SubmitCommand (&mTcg2Protocol, sizeof (Command), Command, sizeof (Response), Response),
@@ -176,6 +176,8 @@ RevokedCapFailures (
     assert_int_equal (CapCalls, Caps);
     assert_int_equal (PcrQueries, Queries);
     assert_int_equal (RevokeCalls, 1);
+    assert_non_null (strstr (SerialOutput, "measurement failed, TPM revoked, continuing"));
+    assert_null (strstr (SerialOutput, "PCRs 0-7 capped"));
 
     // Still present: consumers must not take the TPM-absent success path.
     ZeroMem (&Cap, sizeof (Cap));
@@ -204,11 +206,25 @@ InitRevoked (
   assert_int_equal (CapCalls, 0);
   assert_true (ProtocolPublished);
   assert_true (mTcgDxeData.BsCap.TPMPresentFlag);
+  assert_non_null (strstr (SerialOutput, "setup failed, TPM revoked for this boot, degraded service, continuing"));
+  assert_null (strstr (SerialOutput, "capped"));
   assert_int_equal (Measure (0, EV_EFI_BOOT_SERVICES_APPLICATION), EFI_DEVICE_ERROR);
   OnExitBootServices (NULL, NULL);
   assert_int_equal (HashCalls, 0);
   assert_int_equal (PcrQueries, 2);
   assert_int_equal (RevokeCalls, 1);
+
+  // Unpublished as well: still no claimed cap.
+  ResetFixture ();
+  AllowInit = TRUE;
+  FailPage = 0;
+  FailPublish = TRUE;
+  CapabilityStatus = EFI_DEVICE_ERROR;
+  RevokeStatus = EFI_SUCCESS;
+  assert_int_equal (DriverEntry (NULL, NULL), EFI_SUCCESS);
+  assert_false (ProtocolPublished);
+  assert_non_null (strstr (SerialOutput, "degraded protocol unavailable, TPM revoked for this boot, continuing"));
+  assert_null (strstr (SerialOutput, "capped"));
 }
 static void
 AllBanks (
@@ -369,6 +385,9 @@ InitDiscoveryRecovery (
     assert_int_equal (mTcgDxeData.BsCap.NumberOfPCRBanks, 2);
     assert_int_equal (mTcgDxeData.BsCap.SupportedEventLogs, 0);
     assert_int_equal (HashCalls, 0);
+    // A proven cap is reported as one.
+    assert_non_null (strstr (SerialOutput, "setup failed, PCRs 0-7 capped, capped-degraded service, continuing"));
+    assert_null (strstr (SerialOutput, "revoked"));
   }
 }
 

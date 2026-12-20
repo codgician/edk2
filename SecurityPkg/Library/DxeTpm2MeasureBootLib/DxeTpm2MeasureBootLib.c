@@ -92,7 +92,8 @@ Tcg2ImageRecoveryStatus (
 /**
   Permit a measured-boot failure only after the TCG2 all-bank cap is confirmed.
 
-  Tcg2Dxe confirms an all-bank cap even after measurement failure is latched.
+  Tcg2Dxe confirms an all-bank cap even after measurement failure is latched,
+  and never for a TPM it revoked instead.
   Request every PCR for compatibility with other TCG2 implementations. This
   path is independent of the failed measurement and needs no pool allocation.
   An unconfirmed cap revokes the TPM for this boot, or stops if the platform

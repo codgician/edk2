@@ -496,15 +496,20 @@ CapFailureRevokesAndAuthorizes (
   FailEventAllocation = TRUE;
   FailCap = 3;
   RevokeStatus = EFI_SUCCESS;
+  // Tcg2Dxe revokes inside the cap and refuses to confirm it; image
+  // authorization then revokes (idempotently) and continues.
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
+  assert_int_equal (RevokeCalls, 2);
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SUCCESS);
+  assert_int_equal (RevokeCalls, 3);
   assert_int_equal (CapCalls, 3);
   assert_int_equal (HashCalls, 0);
-  assert_int_equal (RevokeCalls, 1);
+  assert_non_null (strstr (SerialOutput, "TPM ImageMeasure: measurement failed, TPM revoked for this boot, continuing"));
+  assert_null (strstr (SerialOutput, "PCRs 0-7 capped"));
   // Revocation never bypasses image verification.
   VerificationStatus = EFI_SECURITY_VIOLATION;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
-  assert_int_equal (RevokeCalls, 1);
+  assert_int_equal (CapCalls, 3);
 }
 
 STATIC EFI_STATUS EFIAPI
@@ -573,6 +578,9 @@ SignatureErrorStillDenies (
   InjectStatus = EFI_DEVICE_ERROR;
   assert_int_equal (Authorize (Loader.Bytes), EFI_SUCCESS);
   assert_int_equal (CapCalls, 8);
+  // A proven cap is reported as one, without revocation.
+  assert_non_null (strstr (SerialOutput, "TPM ImageMeasure: measurement failed, PCRs 0-7 capped, continuing"));
+  assert_int_equal (RevokeCalls, 0);
   VerificationStatus = EFI_SECURITY_VIOLATION;
   assert_int_equal (Authorize (Kernel.Bytes), EFI_SECURITY_VIOLATION);
   VerificationStatus = EFI_ACCESS_DENIED;

@@ -1568,12 +1568,13 @@ Tcg2HashLogExtendEvent (
   NewEventHdr.EventSize = Event->Size - sizeof (UINT32) - Event->Header.HeaderSize;
   // An explicit error separator is an idempotent request to cap all banks,
   // including banks excluded by the platform hash-library configuration.
+  // A revoked TPM was not capped: the caller must not report that it was.
   if ((Flags == EFI_TCG2_EXTEND_ONLY) && (NewEventHdr.EventType == EV_SEPARATOR) &&
       (NewEventHdr.PCRIndex < 8) && (DataToHashLen == sizeof (UINT32)) &&
       (ReadUnaligned32 ((UINT32 *)(UINTN)DataToHash) == 1))
   {
     CapPcrs ();
-    return EFI_SUCCESS;
+    return mTcgDxeData.PcrsCapped ? EFI_SUCCESS : EFI_DEVICE_ERROR;
   }
 
   if (mTcgDxeData.MeasurementFailed) {
@@ -3197,15 +3198,24 @@ DriverEntry (
 
   return Status;
 
-  // Only an incomplete cap may stop this driver; setup failure is recoverable.
+  // Only a cap that is neither proven nor revoked may stop this driver;
+  // setup failure is recoverable.
 Degraded:
   MeasurementResult (Status);
   mTcgDxeData.BsCap.SupportedEventLogs = 0;
-  Tcg2Status ("setup failed, PCRs 0-7 capped, capped-degraded service, continuing", Status);
+  Tcg2Status (
+    mTcgDxeData.Revoked ? "setup failed, TPM revoked for this boot, degraded service, continuing" :
+    "setup failed, PCRs 0-7 capped, capped-degraded service, continuing",
+    Status
+    );
   // Keep the image and any already-registered callbacks resident.
   Status = InstallTcg2 ();
   if (EFI_ERROR (Status)) {
-    Tcg2Status ("capped-degraded protocol unavailable, PCRs 0-7 capped, continuing", Status);
+    Tcg2Status (
+      mTcgDxeData.Revoked ? "degraded protocol unavailable, TPM revoked for this boot, continuing" :
+      "capped-degraded protocol unavailable, PCRs 0-7 capped, continuing",
+      Status
+      );
   }
 
   return EFI_SUCCESS;
