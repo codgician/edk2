@@ -221,8 +221,10 @@ AssertAbsent (
   }
 }
 /**
-  The last serial line, printed after the outcome was known, is Source's
-  decision with Outcome ("stopping" or "continuing").
+  The serial output since the fixture reset, which is the operation under
+  test's, holds exactly one decision ("stopping" or "continuing") from
+  Source. It has Outcome and is the last line, printed once the outcome was
+  known; an earlier, contradictory decision fails.
 **/
 static VOID
 AssertDecision (
@@ -230,17 +232,30 @@ AssertDecision (
   CONST CHAR8 *Outcome
   )
 {
-  CONST CHAR8 *End;
-  CONST CHAR8 *Line;
+  CHAR8       *Line;
+  CHAR8       *Next;
+  CONST CHAR8 *Decision;
+  UINTN       Decisions;
 
   assert (SerialLength >= 2 && strcmp (SerialOutput + SerialLength - 2, "\r\n") == 0);
-  End  = SerialOutput + SerialLength - 2;
-  Line = End;
-  while (Line > SerialOutput && Line[-1] != '\n') {
-    --Line;
+  Decision  = NULL;
+  Decisions = 0;
+  for (Line = SerialOutput; *Line != '\0'; Line = Next + 2) {
+    Next = strstr (Line, "\r\n");
+    *Next = '\0';
+    if ((strncmp (Line, Source, strlen (Source)) == 0) &&
+        ((strstr (Line, "stopping") != NULL) || (strstr (Line, "continuing") != NULL)))
+    {
+      Decision = Line;
+      ++Decisions;
+    }
+    *Next = '\r';
+    if (Next + 2 == SerialOutput + SerialLength) {
+      assert (Decision == Line);
+    }
   }
-  assert (strncmp (Line, Source, strlen (Source)) == 0);
-  assert (strstr (Line, Outcome) != NULL && strstr (Line, Outcome) < End);
+  assert (Decisions == 1);
+  assert (strstr (Decision, Outcome) != NULL && strstr (Decision, Outcome) < strstr (Decision, "\r\n"));
 }
 EFI_STATUS EFIAPI
 Tpm2GetCapabilityPcrs (

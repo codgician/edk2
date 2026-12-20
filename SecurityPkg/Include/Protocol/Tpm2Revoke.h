@@ -25,9 +25,11 @@
 
 /**
   Make the TPM unusable, by firmware and by the OS, for the rest of this
-  boot. One-way and idempotent. Called below TPL_NOTIFY, Tcg2 reports the
-  TPM absent before this returns; at TPL_NOTIFY or above, its listener runs
-  once the TPL drops below TPL_NOTIFY.
+  boot. One-way and idempotent. When this call signals the revoked event
+  group and Tcg2 is listening: called below TPL_NOTIFY, Tcg2 reports the TPM
+  absent before this returns; at TPL_NOTIFY or above, its listener runs once
+  the TPL drops below TPL_NOTIFY. Repeated requests, and requests once
+  ExitBootServices has started, send no signal.
 
   @param[in] Reason  Why PCR protection is unproven, for diagnostics.
   @param[in] Status  The failure that left it unproven.
