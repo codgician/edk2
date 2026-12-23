@@ -12,13 +12,11 @@
 
 /**
   A NULL implementation of ConfigureTpmPlatformHierarchy.
-
-  @retval EFI_UNSUPPORTED  No TPM hierarchy configuration is implemented.
 **/
-EFI_STATUS
+VOID
 EFIAPI
 ConfigureTpmPlatformHierarchy (
   )
 {
-  return EFI_UNSUPPORTED;
+  /* do nothing */
 }

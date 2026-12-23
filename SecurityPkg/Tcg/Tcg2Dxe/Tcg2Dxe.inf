@@ -64,7 +64,6 @@
   ReportStatusCodeLib
   Tcg2PhysicalPresenceLib
   PeCoffLib
-  SerialPortLib
 
 [Guids]
   ## SOMETIMES_CONSUMES     ## Variable:L"SecureBoot"
@@ -88,7 +87,6 @@
   gTpm2StartupLocalityHobGuid                        ## SOMETIMES_CONSUMES  ## HOB
   gTcg800155PlatformIdEventHobGuid                   ## SOMETIMES_CONSUMES  ## HOB
   gEfiDeviceSignatureDatabaseGuid
-  gEdkiiTpm2RevokedEventGroupGuid                    ## CONSUMES            ## Event
 
 [Protocols]
   gEfiTcg2ProtocolGuid                               ## PRODUCES
@@ -96,7 +94,6 @@
   gEfiMpServiceProtocolGuid                          ## SOMETIMES_CONSUMES
   gEfiVariableWriteArchProtocolGuid                  ## NOTIFY
   gEfiResetNotificationProtocolGuid                  ## CONSUMES
-  gEdkiiTpm2RevokeProtocolGuid                       ## SOMETIMES_CONSUMES
 
 [Pcd]
   gEfiSecurityPkgTokenSpaceGuid.PcdTpmPlatformClass                         ## SOMETIMES_CONSUMES

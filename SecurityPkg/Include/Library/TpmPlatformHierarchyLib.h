@@ -17,12 +17,8 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 /**
    This service will perform the TPM Platform Hierarchy configuration at the SmmReadyToLock event.
 
-  @retval EFI_SUCCESS  A new authorization made entirely from successful RNG
-                       output was accepted, or the hierarchy was disabled.
-  @retval Others       Capability, entropy or TPM failure; protection is not
-                       established. The caller must enforce its failure policy.
 **/
-EFI_STATUS
+VOID
 EFIAPI
 ConfigureTpmPlatformHierarchy (
   VOID

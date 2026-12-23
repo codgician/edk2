@@ -45,10 +45,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/SecurityManagementLib.h>
 #include <Library/HobLib.h>
 #include <Library/GptLib.h>
-#include <Library/PrintLib.h>
-#include <Library/SerialPortLib.h>
-#include <Protocol/Tpm2Revoke.h>
-#include <Library/UefiLib.h>
 #include <Protocol/CcMeasurement.h>
 
 #include "DxeTpm2MeasureBootLibSanitization.h"
@@ -70,67 +66,6 @@ UINTN    mTcg2ImageSize;
 //
 EFI_HANDLE         mTcg2CacheMeasuredHandle = NULL;
 MEASURED_HOB_DATA  *mTcg2MeasuredHobData    = NULL;
-
-/** Emit recovery decisions even when DEBUG output and ConOut are unavailable. **/
-STATIC
-VOID
-Tcg2ImageRecoveryStatus (
-  IN CONST CHAR8  *Decision,
-  IN EFI_STATUS   Status
-  )
-{
-  CHAR8  Line[192];
-  UINTN  Length;
-
-  Length = AsciiSPrint (Line, sizeof (Line), "TPM ImageMeasure: %a (%r)\r\n", Decision, Status);
-  SerialPortWrite ((UINT8 *)Line, Length);
-  if ((gST != NULL) && (gST->ConOut != NULL)) {
-    Print (L"%a", Line);
-  }
-}
-
-/**
-  Permit an image whose measurement failed only once the TPM is revoked for
-  this boot; Tcg2Dxe then reports it absent, so later images load unmeasured.
-  A failure inside Tcg2Dxe has already revoked it. Stop if the platform
-  cannot revoke it (no EDKII_TPM2_REVOKE_PROTOCOL).
-**/
-STATIC
-EFI_STATUS
-Tcg2RecoverImageMeasurement (
-  IN MEASURE_BOOT_PROTOCOLS  *Protocols,
-  IN EFI_STATUS              MeasurementStatus
-  )
-{
-  EFI_STATUS                        Status;
-  EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
-  EDKII_TPM2_REVOKE_PROTOCOL        *Revoke;
-
-  if (!EFI_ERROR (MeasurementStatus) || (Protocols->Tcg2Protocol == NULL) ||
-      (Protocols->CcProtocol != NULL))
-  {
-    return MeasurementStatus;
-  }
-
-  Capability.Size = (UINT8)sizeof (Capability);
-  Status          = Protocols->Tcg2Protocol->GetCapability (Protocols->Tcg2Protocol, &Capability);
-  if (EFI_ERROR (Status) || Capability.TPMPresentFlag) {
-    Status = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
-    if (!EFI_ERROR (Status)) {
-      Status = Revoke->RevokeForBoot ("image measurement failed", MeasurementStatus);
-    }
-
-    if (EFI_ERROR (Status)) {
-      Tcg2ImageRecoveryStatus ("TPM revocation unavailable, stopping", Status);
-      for (;;) {
-        CpuDeadLoop ();
-      }
-    }
-  }
-
-  Tcg2ImageRecoveryStatus ("measurement failed, TPM revoked for this boot, continuing", MeasurementStatus);
-  return EFI_SUCCESS;
-}
 
 /**
   Reads contents of a PE/COFF image in memory buffer.
@@ -601,10 +536,11 @@ Tcg2MeasurePeImage (
     DEBUG ((DEBUG_INFO, "DxeTpm2MeasureBootHandler - Tcg2 MeasurePeImage - %r\n", Status));
   }
 
-  if ((CcProtocol != NULL) && (Status == EFI_VOLUME_FULL)) {
+  if (Status == EFI_VOLUME_FULL) {
     //
-    // Preserve the CC log-full policy. TPM errors remain observable to direct
-    // measurement callers; only the authorization handler can permit recovery.
+    // Volume full here means the image is hashed and its result is extended to PCR.
+    // But the event log can't be saved since log area is full.
+    // Just return EFI_SUCCESS in order not to block the image load.
     //
     Status = EFI_SUCCESS;
   }
@@ -731,13 +667,11 @@ DxeTpm2MeasureBootHandler (
 {
   MEASURE_BOOT_PROTOCOLS              MeasureBootProtocols;
   EFI_STATUS                          Status;
-  EFI_STATUS                          PreparationStatus;
   EFI_DEVICE_PATH_PROTOCOL            *DevicePathNode;
   EFI_DEVICE_PATH_PROTOCOL            *OrigDevicePathNode;
   EFI_HANDLE                          Handle;
   EFI_HANDLE                          TempHandle;
   BOOLEAN                             ApplicationRequired;
-  BOOLEAN                             RecoverMeasurement;
   PE_COFF_LOADER_IMAGE_CONTEXT        ImageContext;
   EFI_FIRMWARE_VOLUME_BLOCK_PROTOCOL  *FvbProtocol;
   EFI_PHYSICAL_ADDRESS                FvAddress;
@@ -745,9 +679,6 @@ DxeTpm2MeasureBootHandler (
 
   MeasureBootProtocols.Tcg2Protocol = NULL;
   MeasureBootProtocols.CcProtocol   = NULL;
-  PreparationStatus                = EFI_SUCCESS;
-  ApplicationRequired              = FALSE;
-  RecoverMeasurement               = FALSE;
 
   Status = GetMeasureBootProtocols (&MeasureBootProtocols);
 
@@ -773,14 +704,6 @@ DxeTpm2MeasureBootHandler (
   // Copy File Device Path
   //
   OrigDevicePathNode = DuplicateDevicePath (File);
-  if ((File != NULL) && (OrigDevicePathNode == NULL)) {
-    PreparationStatus = EFI_OUT_OF_RESOURCES;
-    goto MeasureImage;
-  }
-
-  if (OrigDevicePathNode == NULL) {
-    goto MeasureImage;
-  }
 
   //
   // 1. Check whether this device path support BlockIo protocol.
@@ -832,20 +755,9 @@ DxeTpm2MeasureBootHandler (
             }
           }
 
-          if (EFI_ERROR (Status) && (MeasureBootProtocols.CcProtocol == NULL)) {
-            PreparationStatus = Status;
-          }
-
           FreePool (OrigDevicePathNode);
           OrigDevicePathNode = DuplicateDevicePath (File);
-          if (OrigDevicePathNode == NULL) {
-            PreparationStatus = EFI_OUT_OF_RESOURCES;
-            goto MeasureImage;
-          }
-
-          if (EFI_ERROR (PreparationStatus)) {
-            goto MeasureImage;
-          }
+          ASSERT (OrigDevicePathNode != NULL);
           break;
         }
       }
@@ -870,8 +782,7 @@ DxeTpm2MeasureBootHandler (
     // It can be extended to the specific FV authentication according to the different requirement.
     //
     if (IsDevicePathEnd (DevicePathNode)) {
-      Status = EFI_SUCCESS;
-      goto Finish;
+      return EFI_SUCCESS;
     }
 
     //
@@ -893,10 +804,6 @@ DxeTpm2MeasureBootHandler (
                         &gEfiFirmwareVolumeBlockProtocolGuid,
                         (VOID **)&FvbProtocol
                         );
-        if (EFI_ERROR (Status)) {
-          PreparationStatus = Status;
-          goto MeasureImage;
-        }
         TempHandle = FvbProtocol->ParentHandle;
       } while (!EFI_ERROR (Status) && FvbProtocol->ParentHandle != NULL);
 
@@ -905,8 +812,7 @@ DxeTpm2MeasureBootHandler (
       //
       Status = FvbProtocol->GetPhysicalAddress (FvbProtocol, &FvAddress);
       if (EFI_ERROR (Status)) {
-        PreparationStatus = Status;
-        goto MeasureImage;
+        return Status;
       }
 
       ApplicationRequired = FALSE;
@@ -924,7 +830,6 @@ DxeTpm2MeasureBootHandler (
     }
   }
 
-MeasureImage:
   //
   // File is not found.
   //
@@ -959,21 +864,6 @@ MeasureImage:
     //
     // The information can't be got from the invalid PeImage
     //
-    goto Finish;
-  }
-
-  if ((MeasureBootProtocols.CcProtocol == NULL) &&
-      (ImageContext.ImageType != EFI_IMAGE_SUBSYSTEM_EFI_APPLICATION) &&
-      (ImageContext.ImageType != EFI_IMAGE_SUBSYSTEM_EFI_BOOT_SERVICE_DRIVER) &&
-      (ImageContext.ImageType != EFI_IMAGE_SUBSYSTEM_EFI_RUNTIME_DRIVER))
-  {
-    Status = EFI_UNSUPPORTED;
-    goto Finish;
-  }
-
-  if (EFI_ERROR (PreparationStatus)) {
-    Status = PreparationStatus;
-    RecoverMeasurement = TRUE;
     goto Finish;
   }
 
@@ -1012,11 +902,6 @@ MeasureImage:
                ImageContext.ImageType,
                DevicePathNode
                );
-    //
-    // EFI_UNSUPPORTED is a malformed image, not a TPM fault: deny it as
-    // upstream does, without revoking the TPM.
-    //
-    RecoverMeasurement = (Status != EFI_UNSUPPORTED);
   }
 
   //
@@ -1025,10 +910,6 @@ MeasureImage:
 Finish:
   if (OrigDevicePathNode != NULL) {
     FreePool (OrigDevicePathNode);
-  }
-
-  if (RecoverMeasurement) {
-    Status = Tcg2RecoverImageMeasurement (&MeasureBootProtocols, Status);
   }
 
   DEBUG ((DEBUG_INFO, "DxeTpm2MeasureBootHandler - %r\n", Status));

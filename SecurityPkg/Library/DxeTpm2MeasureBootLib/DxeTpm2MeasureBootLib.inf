@@ -59,9 +59,6 @@
   SecurityManagementLib
   HobLib
   GptLib
-  PrintLib
-  SerialPortLib
-  UefiLib
 
 [Guids]
   gMeasuredFvHobGuid                    ## SOMETIMES_CONSUMES ## HOB
@@ -72,4 +69,3 @@
   gEfiFirmwareVolumeBlockProtocolGuid   ## SOMETIMES_CONSUMES
   gEfiBlockIoProtocolGuid               ## SOMETIMES_CONSUMES
   gEfiDiskIoProtocolGuid                ## SOMETIMES_CONSUMES
-  gEdkiiTpm2RevokeProtocolGuid          ## SOMETIMES_CONSUMES

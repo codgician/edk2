@@ -1,12 +1,6 @@
 /** @file
   This module implements Tcg2 Protocol.
 
-  A TPM that fails after detection, by a measurement or setup failure here
-  or in any other module, is revoked for the rest of this boot
-  (EDKII_TPM2_REVOKE_PROTOCOL) and then reported absent, as upstream reports
-  a device error: nothing more is submitted to it, and consumers take their
-  TPM-absent path. Boot stops only if the platform cannot revoke it.
-
 Copyright (c) 2015 - 2024, Intel Corporation. All rights reserved.<BR>
 (C) Copyright 2016 Hewlett Packard Enterprise Development LP<BR>
 SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -51,8 +45,6 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/PerformanceLib.h>
 #include <Library/ReportStatusCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
-#include <Library/SerialPortLib.h>
-#include <Protocol/Tpm2Revoke.h>
 
 #define PERF_ID_TCG2_DXE  0x3120
 
@@ -151,149 +143,6 @@ MeasurePeImageAndExtend (
   OUT TPML_DIGEST_VALUES    *DigestList
   );
 
-/**
-  Set once ExitBootServices has been called, whether or not it succeeds.
-  Console output allocates pool, which would change the map the OS holds.
-**/
-STATIC BOOLEAN  mTcg2ConsoleClosed;
-
-/** Emit security decisions independently of DEBUG and console connection. **/
-STATIC
-VOID
-Tcg2Status (
-  IN CONST CHAR8  *Decision,
-  IN EFI_STATUS   Status
-  )
-{
-  CHAR8  Line[192];
-  UINTN  Length;
-
-  Length = AsciiSPrint (Line, sizeof (Line), "TPM Tcg2Dxe: %a (%r)\r\n", Decision, Status);
-  SerialPortWrite ((UINT8 *)Line, Length);
-  if (!mTcg2ConsoleClosed && (gST != NULL) && (gST->ConOut != NULL)) {
-    Print (L"%a", Line);
-  }
-}
-
-/**
-  Read the PCR allocation and reject any active bank that Tcg2 cannot measure.
-
-  @param[out] Supported  Known algorithms the TPM implements.
-  @param[out] Active     Banks with PCRs 0-7 allocated.
-
-  @retval EFI_SUCCESS           At least one bank is active and all are known.
-  @retval EFI_NOT_FOUND         No bank is active.
-  @retval EFI_COMPROMISED_DATA  An active bank is unknown, repeated or partial.
-  @retval Others                The capability query failed.
-**/
-STATIC
-EFI_STATUS
-GetPcrBanks (
-  OUT UINT32  *Supported,
-  OUT UINT32  *Active
-  )
-{
-  TPML_PCR_SELECTION  Pcrs;
-  TPMS_PCR_SELECTION  *Selection;
-  EFI_STATUS          Status;
-  UINTN               Index;
-  UINT32              Mask;
-
-  *Supported = 0;
-  *Active    = 0;
-  Status     = Tpm2GetCapabilityPcrs (&Pcrs);
-  if (EFI_ERROR (Status)) {
-    return Status;
-  }
-
-  for (Index = 0; Index < Pcrs.count; Index++) {
-    Selection   = &Pcrs.pcrSelections[Index];
-    Mask        = GetHashMaskFromAlgo (Selection->hash);
-    *Supported |= Mask;
-    if (Selection->sizeofSelect == 0) {
-      return EFI_COMPROMISED_DATA;
-    }
-
-    if (IsZeroBuffer (Selection->pcrSelect, Selection->sizeofSelect)) {
-      continue;
-    }
-
-    if ((Mask == 0) || ((*Active & Mask) != 0) || (Selection->pcrSelect[0] != 0xFF)) {
-      return EFI_COMPROMISED_DATA;
-    }
-
-    *Active |= Mask;
-  }
-
-  return (*Active == 0) ? EFI_NOT_FOUND : EFI_SUCCESS;
-}
-
-/**
-  Report the TPM absent, as upstream does after a device error: consumers
-  skip measurement, and nothing more is submitted to it.
-**/
-STATIC
-VOID
-EFIAPI
-Tcg2OnRevoked (
-  IN EFI_EVENT  Event,
-  IN VOID       *Context
-  )
-{
-  mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
-  mTcgDxeData.BsCap.ActivePcrBanks = 0;
-}
-
-/**
-  PCR protection is unproven: revoke the TPM for this boot, or stop. Do not
-  permit a debugger-released CpuDeadLoop to resume unsafe boot.
-**/
-STATIC
-VOID
-Tcg2Revoke (
-  IN CONST CHAR8  *Reason,
-  IN EFI_STATUS   Status
-  )
-{
-  EDKII_TPM2_REVOKE_PROTOCOL  *Revoke;
-  EFI_STATUS                  RevokeStatus;
-
-  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
-    return;
-  }
-
-  Tcg2Status (Reason, Status);
-  RevokeStatus = gBS->LocateProtocol (&gEdkiiTpm2RevokeProtocolGuid, NULL, (VOID **)&Revoke);
-  if (!EFI_ERROR (RevokeStatus)) {
-    RevokeStatus = Revoke->RevokeForBoot (Reason, Status);
-  }
-
-  if (EFI_ERROR (RevokeStatus)) {
-    Tcg2Status ("TPM revocation unavailable, stopping", RevokeStatus);
-    for (;;) {
-      CpuDeadLoop ();
-    }
-  }
-
-  Tcg2OnRevoked (NULL, NULL);
-  Tcg2Status ("TPM revoked for this boot, reported absent, continuing", Status);
-}
-
-/**
-  Revoke the TPM on a failure and preserve the original status.
-**/
-STATIC
-EFI_STATUS
-MeasurementResult (
-  IN EFI_STATUS  Status
-  )
-{
-  if (EFI_ERROR (Status)) {
-    Tcg2Revoke ("measurement failed", Status);
-  }
-
-  return Status;
-}
 /**
 
   This function dump raw data.
@@ -1313,9 +1162,6 @@ TcgDxeLogHashEvent (
             // Exit critical region
             //
           }
-          if (EFI_ERROR (Status)) {
-            RetStatus = Status;
-          }
 
           break;
         case EFI_TCG2_EVENT_LOG_FORMAT_TCG_2:
@@ -1411,7 +1257,7 @@ TcgDxeHashLogExtendEvent (
       }
     }
 
-    return MeasurementResult (Status);
+    return Status;
   }
 
   Status = HashAndExtend (
@@ -1426,7 +1272,16 @@ TcgDxeHashLogExtendEvent (
     }
   }
 
-  return MeasurementResult (Status);
+  if (Status == EFI_DEVICE_ERROR) {
+    DEBUG ((DEBUG_ERROR, "TcgDxeHashLogExtendEvent - %r. Disable TPM.\n", Status));
+    mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
+    REPORT_STATUS_CODE (
+      EFI_ERROR_CODE | EFI_ERROR_MINOR,
+      (PcdGet32 (PcdStatusCodeSubClassTpmDevice) | EFI_P_EC_INTERFACE_ERROR)
+      );
+  }
+
+  return Status;
 }
 
 /**
@@ -1479,11 +1334,7 @@ Tcg2HashLogExtendEvent (
     return EFI_DEVICE_ERROR;
   }
 
-  if ((Event->Header.HeaderSize != sizeof (EFI_TCG2_EVENT_HEADER)) ||
-      (Event->Header.HeaderVersion != EFI_TCG2_EVENT_HEADER_VERSION) ||
-      (Event->Size < sizeof (UINT32) + sizeof (EFI_TCG2_EVENT_HEADER)) ||
-      (DataToHashLen > MAX_UINTN))
-  {
+  if (Event->Size < Event->Header.HeaderSize + sizeof (UINT32)) {
     return EFI_INVALID_PARAMETER;
   }
 
@@ -1505,12 +1356,15 @@ Tcg2HashLogExtendEvent (
       if ((Flags & EFI_TCG2_EXTEND_ONLY) == 0) {
         Status = TcgDxeLogHashEvent (&DigestList, &NewEventHdr, Event->Event);
       }
-    } else if (Status == EFI_UNSUPPORTED) {
-      //
-      // The image failed PE/COFF validation before the PCR extend: it is
-      // malformed, not a TPM fault. As upstream, the caller denies it.
-      //
-      return Status;
+    }
+
+    if (Status == EFI_DEVICE_ERROR) {
+      DEBUG ((DEBUG_ERROR, "MeasurePeImageAndExtend - %r. Disable TPM.\n", Status));
+      mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
+      REPORT_STATUS_CODE (
+        EFI_ERROR_CODE | EFI_ERROR_MINOR,
+        (PcdGet32 (PcdStatusCodeSubClassTpmDevice) | EFI_P_EC_INTERFACE_ERROR)
+        );
     }
   } else {
     Status = TcgDxeHashLogExtendEvent (
@@ -1523,7 +1377,7 @@ Tcg2HashLogExtendEvent (
   }
 
   DEBUG ((DEBUG_VERBOSE, "Tcg2HashLogExtendEvent - %r\n", Status));
-  return MeasurementResult (Status);
+  return Status;
 }
 
 /**
@@ -1863,10 +1717,6 @@ SetupEventLog (
                    (UINT8 *)TcgEfiSpecIdEventStruct,
                    SpecIdEvent.EventSize
                    );
-        if (EFI_ERROR (Status)) {
-          return Status;
-        }
-
         //
         // record the offset at the end of 800-155 event.
         // the future 800-155 event can be inserted here.
@@ -1932,10 +1782,6 @@ SetupEventLog (
   for (Index = 0; Index < sizeof (mTcg2EventInfo)/sizeof (mTcg2EventInfo[0]); Index++) {
     if ((mTcgDxeData.BsCap.SupportedEventLogs & mTcg2EventInfo[Index].LogFormat) != 0) {
       if (mTcg2EventInfo[Index].LogFormat == EFI_TCG2_EVENT_LOG_FORMAT_TCG_2) {
-        if (PcdGet32 (PcdTcg2FinalLogAreaLen) < sizeof (EFI_TCG2_FINAL_EVENTS_TABLE)) {
-          return EFI_OUT_OF_RESOURCES;
-        }
-
         Status = gBS->AllocatePages (
                         AllocateAnyPages,
                         EfiACPIMemoryNVS,
@@ -2000,9 +1846,7 @@ SetupEventLog (
              (GuidHob.Raw = GetNextGuidHob (mTcg2EventInfo[Index].EventGuid, GuidHob.Raw)) != NULL)
       {
         TcgEvent = AllocateCopyPool (GET_GUID_HOB_DATA_SIZE (GuidHob.Guid), GET_GUID_HOB_DATA (GuidHob.Guid));
-        if (TcgEvent == NULL) {
-          return EFI_OUT_OF_RESOURCES;
-        }
+        ASSERT (TcgEvent != NULL);
         GuidHob.Raw = GET_NEXT_HOB (GuidHob);
         switch (mTcg2EventInfo[Index].LogFormat) {
           case EFI_TCG2_EVENT_LOG_FORMAT_TCG_1_2:
@@ -2144,7 +1988,7 @@ MeasureHandoffTables (
     }
   }
 
-  return MeasurementResult (Status);
+  return Status;
 }
 
 /**
@@ -2221,7 +2065,7 @@ MeasureVariable (
 
   VarLog = (UEFI_VARIABLE_DATA *)AllocatePool (TcgEvent.EventSize);
   if (VarLog == NULL) {
-    return MeasurementResult (EFI_OUT_OF_RESOURCES);
+    return EFI_OUT_OF_RESOURCES;
   }
 
   VarLog->VariableName       = *VendorGuid;
@@ -2294,10 +2138,6 @@ ReadAndMeasureVariable (
   EFI_STATUS  Status;
 
   Status = GetVariable2 (VarName, VendorGuid, VarData, VarSize);
-  if (EFI_ERROR (Status) && (Status != EFI_NOT_FOUND)) {
-    return MeasurementResult (Status);
-  }
-
   if (EventType == EV_EFI_VARIABLE_DRIVER_CONFIG) {
     if (EFI_ERROR (Status)) {
       //
@@ -2486,10 +2326,6 @@ MeasureAllSecureVariables (
   // Measure DBT if present and not empty
   //
   Status = GetVariable2 (EFI_IMAGE_SECURITY_DATABASE2, &gEfiImageSecurityDatabaseGuid, &Data, &DataSize);
-  if (EFI_ERROR (Status) && (Status != EFI_NOT_FOUND)) {
-    return MeasurementResult (Status);
-  }
-
   if (!EFI_ERROR (Status)) {
     Status = MeasureVariable (
                7,
@@ -2511,10 +2347,6 @@ MeasureAllSecureVariables (
       (PcdGet8 (PcdEnableSpdmDeviceAuthentication) != 0))
   {
     Status = GetVariable2 (EFI_DEVICE_SECURITY_DATABASE, &gEfiDeviceSignatureDatabaseGuid, &Data, &DataSize);
-    if (EFI_ERROR (Status) && (Status != EFI_NOT_FOUND)) {
-      return MeasurementResult (Status);
-    }
-
     if (Status == EFI_SUCCESS) {
       Status = MeasureVariable (
                  PCR_INDEX_FOR_SIGNATURE_DB,
@@ -2742,8 +2574,6 @@ OnExitBootServices (
 {
   EFI_STATUS  Status;
 
-  mTcg2ConsoleClosed = TRUE;
-
   //
   // Measure invocation of ExitBootServices,
   //
@@ -2784,8 +2614,6 @@ OnExitBootServicesFailed (
   )
 {
   EFI_STATUS  Status;
-
-  mTcg2ConsoleClosed = TRUE;
 
   //
   // Measure invocation of ExitBootServices,
@@ -2837,10 +2665,6 @@ ShutdownTpmOnReset (
   )
 {
   EFI_STATUS  Status;
-
-  if (!mTcgDxeData.BsCap.TPMPresentFlag) {
-    return;
-  }
 
   Status = Tpm2Shutdown (TPM_SU_CLEAR);
   DEBUG ((DEBUG_VERBOSE, "Tpm2Shutdown (SU_CLEAR) - %r\n", Status));
@@ -2929,19 +2753,18 @@ DriverEntry (
   if (CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceNoneGuid) ||
       CompareGuid (PcdGetPtr (PcdTpmInstanceGuid), &gEfiTpmDeviceInstanceTpm12Guid))
   {
-    Tcg2Status ("TPM2 not configured, measurements skipped", EFI_UNSUPPORTED);
+    DEBUG ((DEBUG_INFO, "No TPM2 instance required!\n"));
     return EFI_UNSUPPORTED;
   }
 
-  // A PEI failure is evidence of a TPM, not proof of initial absence.
   if (GetFirstGuidHob (&gTpmErrorHobGuid) != NULL) {
-    Status = EFI_DEVICE_ERROR;
-    goto Degraded;
+    DEBUG ((DEBUG_ERROR, "TPM2 error!\n"));
+    return EFI_DEVICE_ERROR;
   }
 
   Status = Tpm2RequestUseTpm ();
   if (EFI_ERROR (Status)) {
-    Tcg2Status ("TPM initially absent, measurements skipped", Status);
+    DEBUG ((DEBUG_ERROR, "TPM2 not detected!\n"));
     return Status;
   }
 
@@ -2961,7 +2784,7 @@ DriverEntry (
 
   Status = Tpm2GetCapabilityManufactureID (&mTcgDxeData.BsCap.ManufacturerID);
   if (EFI_ERROR (Status)) {
-    goto Degraded;
+    DEBUG ((DEBUG_ERROR, "Tpm2GetCapabilityManufactureID fail!\n"));
   } else {
     DEBUG ((DEBUG_INFO, "Tpm2GetCapabilityManufactureID - %08x\n", mTcgDxeData.BsCap.ManufacturerID));
   }
@@ -2981,7 +2804,7 @@ DriverEntry (
 
   Status = Tpm2GetCapabilityMaxCommandResponseSize (&MaxCommandSize, &MaxResponseSize);
   if (EFI_ERROR (Status)) {
-    goto Degraded;
+    DEBUG ((DEBUG_ERROR, "Tpm2GetCapabilityMaxCommandResponseSize fail!\n"));
   } else {
     mTcgDxeData.BsCap.MaxCommandSize  = (UINT16)MaxCommandSize;
     mTcgDxeData.BsCap.MaxResponseSize = (UINT16)MaxResponseSize;
@@ -2991,18 +2814,11 @@ DriverEntry (
   //
   // Get supported PCR and current Active PCRs
   //
-  Status = GetPcrBanks (&TpmHashAlgorithmBitmap, &ActivePCRBanks);
-  if (EFI_ERROR (Status)) {
-    goto Degraded;
-  }
+  Status = Tpm2GetCapabilitySupportedAndActivePcrs (&TpmHashAlgorithmBitmap, &ActivePCRBanks);
+  ASSERT_EFI_ERROR (Status);
 
   mTcgDxeData.BsCap.HashAlgorithmBitmap = TpmHashAlgorithmBitmap & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
   mTcgDxeData.BsCap.ActivePcrBanks      = ActivePCRBanks & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
-  if (mTcgDxeData.BsCap.ActivePcrBanks != ActivePCRBanks) {
-    // A configured-out active bank would otherwise keep its pristine PCRs.
-    Status = EFI_UNSUPPORTED;
-    goto Degraded;
-  }
 
   //
   // Need calculate NumberOfPCRBanks here, because HashAlgorithmBitmap might be removed by PCD.
@@ -3042,9 +2858,7 @@ DriverEntry (
     // Setup the log area and copy event log from hob list to it
     //
     Status = SetupEventLog ();
-    if (EFI_ERROR (Status)) {
-      goto Degraded;
-    }
+    ASSERT_EFI_ERROR (Status);
 
     //
     // Measure handoff tables, Boot#### variables etc.
@@ -3055,9 +2869,6 @@ DriverEntry (
                NULL,
                &Event
                );
-    if (EFI_ERROR (Status)) {
-      goto Degraded;
-    }
 
     Status = gBS->CreateEventEx (
                     EVT_NOTIFY_SIGNAL,
@@ -3067,9 +2878,6 @@ DriverEntry (
                     &gEfiEventExitBootServicesGuid,
                     &Event
                     );
-    if (EFI_ERROR (Status)) {
-      goto Degraded;
-    }
 
     //
     // Measure Exit Boot Service failed
@@ -3082,42 +2890,18 @@ DriverEntry (
                     &gEventExitBootServicesFailedGuid,
                     &Event
                     );
-    if (EFI_ERROR (Status)) {
-      goto Degraded;
-    }
 
     //
     // Create event callback, because we need access variable on SecureBootPolicyVariable
     // We should use VariableWriteArch instead of VariableArch, because Variable driver
     // may update SecureBoot value based on last setting.
     //
-    Event = EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid, TPL_CALLBACK, MeasureSecureBootPolicy, NULL, &Registration);
-    if (Event == NULL) {
-      Status = EFI_OUT_OF_RESOURCES;
-      goto Degraded;
-    }
+    EfiCreateProtocolNotifyEvent (&gEfiVariableWriteArchProtocolGuid, TPL_CALLBACK, MeasureSecureBootPolicy, NULL, &Registration);
 
     //
     // Hook the system reset to properly shutdown TPM.
     //
-    Event = EfiCreateProtocolNotifyEvent (&gEfiResetNotificationProtocolGuid, TPL_CALLBACK, OnResetNotificationInstall, NULL, &Registration);
-    if (Event == NULL) {
-      Status = EFI_OUT_OF_RESOURCES;
-      goto Degraded;
-    }
-  }
-
-  // Another module that revokes the TPM reports it through this group.
-  Status = gBS->CreateEventEx (
-                  EVT_NOTIFY_SIGNAL,
-                  TPL_NOTIFY,
-                  Tcg2OnRevoked,
-                  NULL,
-                  &gEdkiiTpm2RevokedEventGroupGuid,
-                  &Event
-                  );
-  if (EFI_ERROR (Status)) {
-    goto Degraded;
+    EfiCreateProtocolNotifyEvent (&gEfiResetNotificationProtocolGuid, TPL_CALLBACK, OnResetNotificationInstall, NULL, &Registration);
   }
 
   //
@@ -3126,16 +2910,5 @@ DriverEntry (
   Status = InstallTcg2 ();
   DEBUG ((DEBUG_INFO, "InstallTcg2 - %r\n", Status));
 
-  if (EFI_ERROR (Status)) {
-    goto Degraded;
-  }
-
   return Status;
-
-  // Only a refused revocation may stop this driver. Keep the image and any
-  // already-registered callbacks resident, and publish the TPM as absent.
-Degraded:
-  Tcg2Revoke ("setup failed", Status);
-  InstallTcg2 ();
-  return EFI_SUCCESS;
 }
