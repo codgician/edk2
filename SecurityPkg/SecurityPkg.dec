@@ -248,6 +248,9 @@
   ## Include/Protocol/Tpm2Revoke.h
   gEdkiiTpm2RevokeProtocolGuid = { 0x43e20ab7, 0x8e19, 0x45e0, { 0xba, 0xc1, 0x64, 0xd8, 0x02, 0x36, 0x19, 0xb1 } }
 
+  ## Include/Protocol/Tpm2Transport.h
+  gEdkiiTpm2TransportProtocolGuid = { 0xb35ca301, 0xddf3, 0x467d, { 0xa0, 0xa9, 0x19, 0xef, 0xdf, 0x0c, 0xbb, 0x57 } }
+
 [Ppis]
   ## The PPI GUID for that TPM physical presence should be locked.
   # Include/Ppi/LockPhysicalPresence.h
