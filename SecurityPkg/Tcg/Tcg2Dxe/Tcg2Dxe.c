@@ -45,6 +45,7 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <Library/PerformanceLib.h>
 #include <Library/ReportStatusCodeLib.h>
 #include <Library/Tcg2PhysicalPresenceLib.h>
+#include <Protocol/Tpm2Transport.h>
 
 #define PERF_ID_TCG2_DXE  0x3120
 
@@ -142,6 +143,30 @@ MeasurePeImageAndExtend (
   IN  UINTN                 ImageSize,
   OUT TPML_DIGEST_VALUES    *DigestList
   );
+
+/**
+  Report the TPM absent after a failed measurement. With a revocable
+  transport, also revoke it so that no PCR-sealed secret can be released.
+**/
+STATIC
+VOID
+Tcg2DisableTpm (
+  IN CONST CHAR8  *Reason
+  )
+{
+  EDKII_TPM2_TRANSPORT_PROTOCOL  *Transport;
+
+  DEBUG ((DEBUG_ERROR, "Tcg2Dxe: %a. Disable TPM.\n", Reason));
+  mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
+  REPORT_STATUS_CODE (
+    EFI_ERROR_CODE | EFI_ERROR_MINOR,
+    (PcdGet32 (PcdStatusCodeSubClassTpmDevice) | EFI_P_EC_INTERFACE_ERROR)
+    );
+  if (!EFI_ERROR (gBS->LocateProtocol (&gEdkiiTpm2TransportProtocolGuid, NULL, (VOID **)&Transport))) {
+    mTcgDxeData.BsCap.ActivePcrBanks = 0;
+    Transport->Revoke (Transport, Reason);
+  }
+}
 
 /**
 
@@ -1273,12 +1298,7 @@ TcgDxeHashLogExtendEvent (
   }
 
   if (Status == EFI_DEVICE_ERROR) {
-    DEBUG ((DEBUG_ERROR, "TcgDxeHashLogExtendEvent - %r. Disable TPM.\n", Status));
-    mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
-    REPORT_STATUS_CODE (
-      EFI_ERROR_CODE | EFI_ERROR_MINOR,
-      (PcdGet32 (PcdStatusCodeSubClassTpmDevice) | EFI_P_EC_INTERFACE_ERROR)
-      );
+    Tcg2DisableTpm ("measurement failed");
   }
 
   return Status;
@@ -1359,12 +1379,7 @@ Tcg2HashLogExtendEvent (
     }
 
     if (Status == EFI_DEVICE_ERROR) {
-      DEBUG ((DEBUG_ERROR, "MeasurePeImageAndExtend - %r. Disable TPM.\n", Status));
-      mTcgDxeData.BsCap.TPMPresentFlag = FALSE;
-      REPORT_STATUS_CODE (
-        EFI_ERROR_CODE | EFI_ERROR_MINOR,
-        (PcdGet32 (PcdStatusCodeSubClassTpmDevice) | EFI_P_EC_INTERFACE_ERROR)
-        );
+      Tcg2DisableTpm ("measurement failed");
     }
   } else {
     Status = TcgDxeHashLogExtendEvent (
@@ -2815,10 +2830,18 @@ DriverEntry (
   // Get supported PCR and current Active PCRs
   //
   Status = Tpm2GetCapabilitySupportedAndActivePcrs (&TpmHashAlgorithmBitmap, &ActivePCRBanks);
-  ASSERT_EFI_ERROR (Status);
 
   mTcgDxeData.BsCap.HashAlgorithmBitmap = TpmHashAlgorithmBitmap & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
   mTcgDxeData.BsCap.ActivePcrBanks      = ActivePCRBanks & PcdGet32 (PcdTcg2HashAlgorithmBitmap);
+
+  //
+  // Extend exactly the active banks; each needs a registered hash instance.
+  //
+  if (EFI_ERROR (Status) || (mTcgDxeData.BsCap.ActivePcrBanks != ActivePCRBanks) ||
+      EFI_ERROR (PcdSet32S (PcdTpm2HashMask, ActivePCRBanks)))
+  {
+    Tcg2DisableTpm ("PCR banks unusable");
+  }
 
   //
   // Need calculate NumberOfPCRBanks here, because HashAlgorithmBitmap might be removed by PCD.
