@@ -422,16 +422,17 @@ Tcg2MeasurePeImage (
   IN  EFI_DEVICE_PATH_PROTOCOL  *FilePath
   )
 {
-  EFI_STATUS                   Status;
-  EFI_TCG2_EVENT               *Tcg2Event;
-  EFI_IMAGE_LOAD_EVENT         *ImageLoad;
-  UINT32                       FilePathSize;
-  UINT32                       EventSize;
-  EFI_CC_EVENT                 *CcEvent;
-  EFI_CC_MEASUREMENT_PROTOCOL  *CcProtocol;
-  EFI_TCG2_PROTOCOL            *Tcg2Protocol;
-  UINT8                        *EventPtr;
-  EFI_CC_MR_INDEX              MrIndex;
+  EFI_STATUS                        Status;
+  EFI_TCG2_EVENT                    *Tcg2Event;
+  EFI_IMAGE_LOAD_EVENT              *ImageLoad;
+  UINT32                            FilePathSize;
+  UINT32                            EventSize;
+  EFI_CC_EVENT                      *CcEvent;
+  EFI_CC_MEASUREMENT_PROTOCOL       *CcProtocol;
+  EFI_TCG2_PROTOCOL                 *Tcg2Protocol;
+  UINT8                             *EventPtr;
+  EFI_CC_MR_INDEX                   MrIndex;
+  EFI_TCG2_BOOT_SERVICE_CAPABILITY  Capability;
 
   Status    = EFI_UNSUPPORTED;
   ImageLoad = NULL;
@@ -534,6 +535,15 @@ Tcg2MeasurePeImage (
                              Tcg2Event
                              );
     DEBUG ((DEBUG_INFO, "DxeTpm2MeasureBootHandler - Tcg2 MeasurePeImage - %r\n", Status));
+    if (Status == EFI_DEVICE_ERROR) {
+      //
+      // If the TPM failed and Tcg2 now reports none, load as without a TPM.
+      //
+      Capability.Size = (UINT8)sizeof (Capability);
+      if (!EFI_ERROR (Tcg2Protocol->GetCapability (Tcg2Protocol, &Capability)) && !Capability.TPMPresentFlag) {
+        Status = EFI_SUCCESS;
+      }
+    }
   }
 
   if (Status == EFI_VOLUME_FULL) {
