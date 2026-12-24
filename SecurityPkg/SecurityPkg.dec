@@ -241,6 +241,10 @@
   ## Include/Guid/Tcg2AcpiCommunicateBuffer.h
   gEdkiiTcg2AcpiCommunicateBufferHobGuid = { 0xcefea14f, 0x9f1a, 0x4774, { 0x8d, 0x18, 0x79, 0x93, 0x8d, 0x48, 0xfe, 0x7d } }
 
+[Protocols]
+  ## Include/Protocol/Tpm2Transport.h
+  gEdkiiTpm2TransportProtocolGuid = { 0xb35ca301, 0xddf3, 0x467d, { 0xa0, 0xa9, 0x19, 0xef, 0xdf, 0x0c, 0xbb, 0x57 } }
+
 [Ppis]
   ## The PPI GUID for that TPM physical presence should be locked.
   # Include/Ppi/LockPhysicalPresence.h
